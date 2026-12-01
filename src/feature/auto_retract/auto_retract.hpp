@@ -121,6 +121,10 @@ public:
     /// Each tool's nozzle target goes back to its value from before the call right after its retract (or to 0, see
     /// RetractParkedToolsParams::switch_off_retracted), and on every exit path; on a stop request the targets of the
     /// tools still waiting go to 0.
+    /// When something else changes the nozzle target of a tool not yet done (an error check switching the nozzles off,
+    /// a remote cooldown), that target stays: no further tool is picked, the other waiting tools get back their targets
+    /// from before, the tool in work finishes, and no nozzle is heated again; if that happens during a tool's own retract,
+    /// the tool ends with the new target, or with 0 when its own retract hid the change.
     /// Stops at the first tool that is left unretracted or picked, when the planner drains, or on a stop request.
     /// Does nothing (no heating, no motion) with the toolchanger disabled or the Auto Retract switch off, in dry run,
     /// while the planner drains, or if no tool qualifies. Unlike retract_all_parked_tools(), it also runs during a print.
@@ -131,8 +135,10 @@ public:
     /// Parks the picked tool and runs retract_parked_tool() on every tool that has a filament loaded
     /// (FilamentType::for_tool(); a record of a previously loaded filament does not count) and that it would retract.
     /// Those tools are heated together up front to the target maybe_retract_from_nozzle() would set.
-    /// Each tool's nozzle target goes back to its value from before the call right after its retract, and on every exit path.
-    /// Stops at the first tool that is left unretracted or picked, or when the planner drains.
+    /// Each tool's nozzle target goes back to its value from before the call right after its retract, and on every exit path,
+    /// unless something else changed it meanwhile (see retract_parked_tools()).
+    /// Stops at the first tool that is left unretracted or picked, when the planner drains, or when something else changes
+    /// the nozzle target of a tool not yet done.
     /// Does nothing (no heating, no motion) during a print, with the toolchanger disabled or the Auto Retract switch off,
     /// in dry run, while the planner drains, or if no tool qualifies.
     void retract_all_parked_tools();
