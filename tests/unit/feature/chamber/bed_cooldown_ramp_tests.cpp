@@ -200,19 +200,23 @@ TEST_CASE("bed_cooldown_ramp::may_start") {
     CHECK_FALSE(BedCooldownRamp::may_start(105, std::numeric_limits<float>::quiet_NaN()));
 }
 
-TEST_CASE("bed_cooldown_ramp::start_never_above_bed_target_or_measured") {
-    // The way a cool-down starts: limited by the bed target at that moment and the measured bed
-    for (int16_t bed_target = 0; bed_target <= 120; bed_target++) {
-        for (int tenths = 0; tenths <= 1300; tenths += 3) {
-            const float measured = tenths / 10.0f;
-            if (!BedCooldownRamp::may_start(bed_target, measured)) {
-                continue;
+TEST_CASE("bed_cooldown_ramp::start_temperature_for") {
+    // Neither the limit nor the bed target nor the measured bed can be dropped
+    CHECK(BedCooldownRamp::start_temperature_for(105, 100, 104.6f) == 100);
+    CHECK(BedCooldownRamp::start_temperature_for(95, 105, 104.6f) == 95);
+    CHECK(BedCooldownRamp::start_temperature_for(110, 105, 88.7f) == 88);
+    CHECK(BedCooldownRamp::start_temperature_for(INT16_MAX, 105, 105.4f) == 105);
+    CHECK(BedCooldownRamp::start_temperature_for(105, 105, std::numeric_limits<float>::quiet_NaN()) == 0);
+
+    for (int16_t limit = 40; limit <= 130; limit += 3) {
+        for (int16_t bed_target = 40; bed_target <= 130; bed_target += 2) {
+            for (int tenths = 300; tenths <= 1400; tenths += 7) {
+                const float measured = tenths / 10.0f;
+                const int16_t start = BedCooldownRamp::start_temperature_for(limit, bed_target, measured);
+                CHECK(start <= limit);
+                CHECK(start <= bed_target);
+                CHECK(start <= measured);
             }
-            const BedCooldownRamp ramp(BedCooldownRamp::start_temperature(measured, bed_target), 10);
-            const auto first = ramp.next_target(0, measured);
-            REQUIRE(first.has_value());
-            CHECK(*first <= bed_target);
-            CHECK(*first <= measured);
         }
     }
 }

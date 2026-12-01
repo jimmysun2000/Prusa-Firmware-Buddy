@@ -11,8 +11,6 @@
 #include <timing.h>
 #include <xl_enclosure.hpp>
 
-#include <algorithm>
-
 #if HAS_POWER_PANIC()
     #include <power_panic.hpp>
 #endif
@@ -95,7 +93,7 @@ bool BedCooldown::start(int16_t limit, uint8_t rate) {
     // Before the first target: a power loss from here on saves the bed as off
     active_ = true;
 
-    const BedCooldownRamp ramp(BedCooldownRamp::start_temperature(bed_temperature, std::min(limit, bed_target)), rate);
+    const BedCooldownRamp ramp(BedCooldownRamp::start_temperature_for(limit, bed_target, bed_temperature), rate);
     run_.emplace(ramp, ticks_ms());
     take_holds_once_finishing();
     thermalManager.setTargetBed(run_->own_target);

@@ -47,6 +47,12 @@ public:
         return static_cast<int16_t>(measured_bed);
     }
 
+    /// \returns the start temperature of a cool-down started with \p limit [°C] while the bed target is
+    /// \p bed_target [°C] and the bed is measured at \p measured_bed [°C]: never above any of the three
+    static constexpr int16_t start_temperature_for(int16_t limit, int16_t bed_target, float measured_bed) {
+        return start_temperature(measured_bed, std::min(limit, bed_target));
+    }
+
     /// \returns whether a cool-down may start with the bed target at \p bed_target [°C] and the bed measured at
     /// \p measured_bed [°C]: both above end_temperature, so it never switches on a bed that is off; false on an
     /// invalid reading
