@@ -356,6 +356,11 @@ class Temperature {
 
       static void setTargetBed(const int16_t celsius);
 
+      /// As setTargetBed(), but does not count as activity for the safety timer: does not restart it, does not clear
+      /// its timeout warning and does not restore nozzle targets it holds.
+      /// For targets the firmware steps on its own, such as the bed cool-down.
+      static void set_target_bed_without_activity(const int16_t celsius);
+
       /// @returns whether the bed has stabilized on the target temperature (or if the target temp is 0)
       static bool is_bed_temperature_reached();
 

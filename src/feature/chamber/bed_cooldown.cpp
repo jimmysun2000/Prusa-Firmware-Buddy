@@ -96,7 +96,7 @@ bool BedCooldown::start(int16_t limit, uint8_t rate) {
     const BedCooldownRamp ramp(BedCooldownRamp::start_temperature_for(limit, bed_target, bed_temperature), rate);
     run_.emplace(ramp, ticks_ms());
     take_holds_once_finishing();
-    thermalManager.setTargetBed(run_->own_target);
+    thermalManager.set_target_bed_without_activity(run_->own_target);
     show_status(ramp, 0);
     return true;
 }
@@ -146,7 +146,7 @@ void BedCooldown::step(bool print_state_allows) {
 
     if (*target != run_->own_target) {
         run_->own_target = *target;
-        thermalManager.setTargetBed(*target);
+        thermalManager.set_target_bed_without_activity(*target);
     }
     show_status(run_->ramp, elapsed_s);
 }
@@ -159,7 +159,7 @@ void BedCooldown::release_bed() {
 
 void BedCooldown::end(Bed bed) {
     if (bed == Bed::off) {
-        thermalManager.setTargetBed(0);
+        thermalManager.set_target_bed_without_activity(0);
     }
     run_.reset();
     print_status_message().clear_background();

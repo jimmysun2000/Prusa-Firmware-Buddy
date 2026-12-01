@@ -1263,6 +1263,10 @@ void Temperature::isr() {
       // We cannot overwrite target temps while the safety_timer is active, deactivate it first
       buddy::safety_timer().reset_restore_nonblocking();
 
+      set_target_bed_without_activity(celsius);
+    }
+
+    void Temperature::set_target_bed_without_activity(const int16_t celsius) {
     #if ENABLED(AUTO_POWER_CONTROL)
         if (celsius) {
             powerManager.power_on();

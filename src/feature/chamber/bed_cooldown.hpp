@@ -16,8 +16,10 @@ namespace buddy {
 ///
 /// It shows its progress as the background status message. Once the print is finishing or finished
 /// (marlin_server::finishing_or_finished()), it holds the safety timer and the post-print filtration until it ends;
-/// while the print still runs, it holds neither. It owns the bed target: as soon as anything else changes the target,
-/// it ends and leaves that value. Every other way it ends switches the bed off.
+/// while the print still runs, it holds neither. Its own bed writes do not count as activity for the safety timer, so
+/// during the print the timer still switches the nozzles off after its interval without activity, while the bed keeps
+/// stepping down. It owns the bed target: as soon as anything else changes the target, it ends and leaves that value.
+/// Every other way it ends switches the bed off.
 ///
 /// Lives on the marlin thread. Only is_active() and request_skip() may be called from other threads.
 class BedCooldown : public Uncopyable {
