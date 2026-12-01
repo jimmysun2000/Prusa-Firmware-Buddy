@@ -1177,9 +1177,10 @@ namespace {
     bool print_end_retract_ended_early = false;
 
     /// Retracts the filament of every parked tool the print used and of the last parked tool, that one first while
-    /// it is still hot. Each nozzle is switched off right after its retract. Does nothing while a tool is picked,
-    /// while a fan, temperature or MCU check has failed (any_check_failed()), and nothing more once it ended with a
-    /// tool left unretracted (print_end_retract_ended_early).
+    /// it is still hot. Each nozzle is switched off right after its retract. Homes X and Y first if they are not homed
+    /// precisely; a failed homing ends it before anything is heated. Does nothing while a tool is picked, while a fan,
+    /// temperature or MCU check has failed (any_check_failed()), and nothing more once it ended early or with a tool
+    /// left unretracted (print_end_retract_ended_early).
     void retract_tools_used_by_print() {
         // The end G-code switches the motors off twice and the fallback follows. A retract that ended early, for example
         // because a nozzle was switched off, must not heat the tools again and home X and Y with the print on the bed.
@@ -1198,6 +1199,19 @@ namespace {
         auto tools = tools_used_by_print();
         if (last_parked_tool.has_value()) {
             tools.set(last_parked_tool->to_raw());
+        }
+
+        // Otherwise the first pick homes with the tools already heated, and a failed refinement asks and waits with them
+        // hot. Homed as the retract after a stop is: precisely, without a question, and only if a tool needs the retract.
+        if (!axes_home_level.is_homed({ X_AXIS, Y_AXIS }, AxisHomeLevel::full)
+            && prusa_toolchanger.is_toolchanger_enabled()
+            && config_store().auto_retract_enabled.get()
+            && !DEBUGGING(DRYRUN)
+            && buddy::auto_retract().tools_needing_retract(tools).any()
+            && !GcodeSuite::G28_no_parser(true, true, false, { .only_if_needed = true, .z_raise = 0, .precise = true, .fail_unrefined = true })) {
+            log_warning(MarlinServer, "Print end: the homing failed, the used tools are not retracted");
+            print_end_retract_ended_early = true;
+            return;
         }
 
         if (!buddy::auto_retract().retract_parked_tools(tools,
