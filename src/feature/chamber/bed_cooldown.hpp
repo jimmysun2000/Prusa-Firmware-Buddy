@@ -14,9 +14,10 @@ namespace buddy {
 /// The controlled bed cool-down after a print in the XL enclosure (see BedCooldownRamp), run in the background
 /// while G-codes keep being processed.
 ///
-/// While it runs, it holds the safety timer and the post-print filtration and shows its progress as the background
-/// status message. It owns the bed target: as soon as anything else changes the target, it ends and leaves that
-/// value. Every other way it ends switches the bed off.
+/// It shows its progress as the background status message. Once the print is finishing or finished
+/// (marlin_server::finishing_or_finished()), it holds the safety timer and the post-print filtration until it ends;
+/// while the print still runs, it holds neither. It owns the bed target: as soon as anything else changes the target,
+/// it ends and leaves that value. Every other way it ends switches the bed off.
 ///
 /// Lives on the marlin thread. Only is_active() and request_skip() may be called from other threads.
 class BedCooldown : public Uncopyable {
@@ -24,7 +25,8 @@ public:
     constexpr BedCooldown() = default;
 
     /// Starts the cool-down at the measured bed temperature rounded down, at most the current bed target and \p limit
-    /// [°C], dropping at \p rate [0.1 °C/min]. Sets the first bed target right away. Does not touch the nozzles.
+    /// [°C], dropping at \p rate [0.1 °C/min]. Sets the first bed target right away, and takes the holds right away
+    /// when the print is finishing or finished. Does not touch the nozzles.
     /// Does nothing if it already runs or has run since reset_for_print(), \p rate is 0, Chamber Heating is off or the
     /// enclosure is inactive, or the bed target or the measured bed is at or below BedCooldownRamp::end_temperature
     /// (see BedCooldownRamp::may_start()); so it never switches on a bed that is off.
@@ -64,11 +66,17 @@ private:
     /// The only way a cool-down ends: releases everything it holds and clears its status message
     void end(Bed bed);
 
-    /// What a running cool-down holds; destroying it releases the holds
+    /// Takes the holds of the running cool-down if the print is finishing or finished
+    void take_holds_once_finishing();
+
+    /// What a running cool-down holds; destroying it releases the holds it has taken
     class Run : public Uncopyable {
     public:
         Run(const BedCooldownRamp &ramp, uint32_t start_ms);
         ~Run();
+
+        /// Takes the safety timer blocker and the post-print filtration hold; does nothing once they are held
+        void take_holds();
 
         const BedCooldownRamp ramp;
         const uint32_t start_ms;
@@ -78,7 +86,8 @@ private:
         int16_t own_target;
 
     private:
-        SafetyTimerBlocker safety_timer_blocker_;
+        /// Held together with the post-print filtration hold
+        std::optional<SafetyTimerBlocker> safety_timer_blocker_;
     };
 
     std::optional<Run> run_;

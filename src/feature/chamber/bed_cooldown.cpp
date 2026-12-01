@@ -60,11 +60,27 @@ BedCooldown::Run::Run(const BedCooldownRamp &ramp, uint32_t start_ms)
     , start_ms(start_ms)
     , last_update_ms(start_ms)
     , own_target(ramp.bed_target(0)) {
-    chamber_filtration().set_post_print_hold(true);
 }
 
 BedCooldown::Run::~Run() {
-    chamber_filtration().set_post_print_hold(false);
+    if (safety_timer_blocker_.has_value()) {
+        chamber_filtration().set_post_print_hold(false);
+    }
+}
+
+void BedCooldown::Run::take_holds() {
+    if (safety_timer_blocker_.has_value()) {
+        return;
+    }
+    safety_timer_blocker_.emplace();
+    chamber_filtration().set_post_print_hold(true);
+}
+
+void BedCooldown::take_holds_once_finishing() {
+    // While the print still runs, its filtration, enclosure venting and nozzle safety timer stay as they are
+    if (marlin_server::finishing_or_finished()) {
+        run_->take_holds();
+    }
 }
 
 bool BedCooldown::start(int16_t limit, uint8_t rate) {
@@ -81,6 +97,7 @@ bool BedCooldown::start(int16_t limit, uint8_t rate) {
 
     const BedCooldownRamp ramp(BedCooldownRamp::start_temperature(bed_temperature, std::min(limit, bed_target)), rate);
     run_.emplace(ramp, ticks_ms());
+    take_holds_once_finishing();
     thermalManager.setTargetBed(run_->own_target);
     show_status(ramp, 0);
     return true;
@@ -107,6 +124,9 @@ void BedCooldown::step(bool print_state_allows) {
         end(Bed::off);
         return;
     }
+
+    // Every cycle: the marlin cycle steps the cool-down before the filtration, so the hold is in place for its first finishing step
+    take_holds_once_finishing();
 
     const uint32_t now_ms = ticks_ms();
     if (ticks_diff(now_ms, run_->last_update_ms) < static_cast<int32_t>(update_interval_ms)) {
