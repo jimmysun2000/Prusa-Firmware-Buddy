@@ -985,10 +985,12 @@ void Pause::load_wait_temp_process(Response response) {
 }
 
 void Pause::unload_wait_temp_process([[maybe_unused]] Response response) {
-#if PRINTER_IS_PRUSA_XL()
-    // Only a filament retracted out of the nozzle is unloaded without a hot nozzle. The ramming
-    // step skips the ramming for it and only pulls, so a target set for what follows is not waited for.
-    if (!needs_hot_nozzle(load_type, settings.physical_tool())) {
+#if PRINTER_IS_PRUSA_XL() && HAS_AUTO_RETRACT()
+    // The ramming step skips the ramming for a filament retracted out of the nozzle and only pulls,
+    // which needs no heat, so a target set for what follows is not waited for. In a filament change
+    // the nozzle is still needed hot for the load, which waits for it on its own.
+    const bool retracted_filament_change = load_type == LoadType::filament_change && auto_retract().can_cold_unload(settings.physical_tool());
+    if (!needs_hot_nozzle(load_type, settings.physical_tool()) || retracted_filament_change) {
         set(LoadState::ram_sequence);
         return;
     }
