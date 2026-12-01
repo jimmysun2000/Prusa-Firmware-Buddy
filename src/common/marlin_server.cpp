@@ -934,7 +934,7 @@ static void cycle() {
 #endif
 
 #if XL_ENCLOSURE_SUPPORT()
-    buddy::bed_cooldown().step(finishing_or_finished());
+    buddy::bed_cooldown().step(server.print_state == State::Printing || server.print_state == State::Finishing_WaitIdle || finishing_or_finished());
 #endif
 
 #if HAS_CHAMBER_FILTRATION_API()
@@ -2307,30 +2307,40 @@ static void resuming_reheating() {
 #if XL_ENCLOSURE_SUPPORT()
 namespace {
 
-    /// Last non-zero bed target while printing; the bed cool-down never starts above it
-    int16_t print_bed_target = 0;
-
-    /// \returns the rate of the controlled bed cool-down the finished print gets, if it
-    /// heated the enclosure through the bed. Must be called before finalize_print(),
-    /// which clears the chamber target that arms it.
+    /// \returns the rate of the controlled bed cool-down the print gets, if it heated the
+    /// enclosure through the bed. Must be called before finalize_print(), which clears the
+    /// chamber target that arms it.
     std::optional<uint8_t> bed_cooldown_rate() {
         const uint8_t rate = buddy::print_chamber_requirements().effective_cooldown_rate(config_store().xl_enclosure_cooldown_rate.get());
         if (server.print_is_serial
             || rate == 0
-            || !buddy::chamber().is_heating_through_bed()
-            || print_bed_target <= buddy::BedCooldownRamp::end_temperature
-            || !(thermalManager.degBed() > buddy::BedCooldownRamp::end_temperature)) {
+            || !buddy::chamber().is_heating_through_bed()) {
             return std::nullopt;
         }
         return rate;
     }
 
-    void start_bed_cooldown(uint8_t rate) {
-        buddy::bed_cooldown().start(print_bed_target, rate);
-        thermalManager.disable_hotend();
+    /// Starts the bed cool-down of the print from the current bed target, if the print gets one
+    /// \returns whether it started
+    bool start_print_bed_cooldown() {
+        // M140 and M190 leave the bed alone in a dry run
+        if (DEBUGGING(DRYRUN)) {
+            return false;
+        }
+        const auto rate = bed_cooldown_rate();
+        return rate.has_value() && buddy::bed_cooldown().start(thermalManager.degTargetBed(), *rate);
+    }
+
+    /// \returns whether a file print runs the G-code that may switch the bed off
+    bool is_print_gcode_running() {
+        return !server.print_is_serial && (server.print_state == State::Printing || server.print_state == State::Finishing_WaitIdle);
     }
 
 } // namespace
+
+bool take_over_print_bed_off() {
+    return is_print_gcode_running() && (buddy::bed_cooldown().is_active() || start_print_bed_cooldown());
+}
 #endif
 
 static void _server_print_loop(void) {
@@ -2544,7 +2554,7 @@ static void _server_print_loop(void) {
         }
 #endif
 #if XL_ENCLOSURE_SUPPORT()
-        print_bed_target = 0;
+        buddy::bed_cooldown().reset_for_print();
         if (config_store().xl_enclosure_bed_heating.get()) {
             // Arm heating the enclosure through the bed for the filaments the print uses.
             // Prints streamed by a host are left out; any target left over from a preheat is dropped.
@@ -2612,12 +2622,6 @@ static void _server_print_loop(void) {
 
     case State::Printing:
         print_state.resume_pending = false;
-
-#if XL_ENCLOSURE_SUPPORT()
-        if (const auto bed_target = thermalManager.degTargetBed(); bed_target > 0) {
-            print_bed_target = bed_target;
-        }
-#endif
 
 #if HAS_SERIAL_PRINT()
         if (server.print_is_serial) {
@@ -2968,13 +2972,14 @@ static void _server_print_loop(void) {
         if (!is_processing()) {
             server.print_state = State::Finished;
 #if XL_ENCLOSURE_SUPPORT()
-            const auto cooldown_rate = bed_cooldown_rate();
+            // For G-code that leaves the bed on; before finalize_print() disarms the cool-down
+            const bool bed_cooldown_runs = buddy::bed_cooldown().is_active() || start_print_bed_cooldown();
 #endif
             // Don't clean up here - it will be done in State::Exit
             finalize_print(true);
 #if XL_ENCLOSURE_SUPPORT()
-            if (cooldown_rate.has_value()) {
-                start_bed_cooldown(*cooldown_rate);
+            if (bed_cooldown_runs) {
+                thermalManager.disable_hotend();
             }
 #endif
         }

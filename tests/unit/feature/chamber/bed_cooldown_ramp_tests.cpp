@@ -182,3 +182,37 @@ TEST_CASE("bed_cooldown_ramp::is_overridden") {
     CHECK(BedCooldownRamp::is_overridden(110, 98));
     CHECK(BedCooldownRamp::is_overridden(60, 0));
 }
+
+TEST_CASE("bed_cooldown_ramp::may_start") {
+    CHECK(BedCooldownRamp::may_start(105, 104.6f));
+    CHECK(BedCooldownRamp::may_start(51, 50.1f));
+
+    // Never switches on a bed that is off or about to be
+    CHECK_FALSE(BedCooldownRamp::may_start(0, 104.6f));
+    CHECK_FALSE(BedCooldownRamp::may_start(50, 104.6f));
+    CHECK_FALSE(BedCooldownRamp::may_start(-5, 104.6f));
+
+    // Nothing to cool down
+    CHECK_FALSE(BedCooldownRamp::may_start(105, 50.0f));
+    CHECK_FALSE(BedCooldownRamp::may_start(105, 20.0f));
+
+    // Invalid reading
+    CHECK_FALSE(BedCooldownRamp::may_start(105, std::numeric_limits<float>::quiet_NaN()));
+}
+
+TEST_CASE("bed_cooldown_ramp::start_never_above_bed_target_or_measured") {
+    // The way a cool-down starts: limited by the bed target at that moment and the measured bed
+    for (int16_t bed_target = 0; bed_target <= 120; bed_target++) {
+        for (int tenths = 0; tenths <= 1300; tenths += 3) {
+            const float measured = tenths / 10.0f;
+            if (!BedCooldownRamp::may_start(bed_target, measured)) {
+                continue;
+            }
+            const BedCooldownRamp ramp(BedCooldownRamp::start_temperature(measured, bed_target), 10);
+            const auto first = ramp.next_target(0, measured);
+            REQUIRE(first.has_value());
+            CHECK(*first <= bed_target);
+            CHECK(*first <= measured);
+        }
+    }
+}

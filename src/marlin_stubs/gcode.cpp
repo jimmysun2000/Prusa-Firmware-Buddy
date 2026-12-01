@@ -96,6 +96,13 @@ bool GcodeSuite::process_parsed_command_custom(bool no_ok) {
             PrusaGcodeSuite::M123();
             break;
 
+#if XL_ENCLOSURE_SUPPORT()
+        case 140:
+        case 190:
+            processed = PrusaGcodeSuite::M140_M190_pre_hook();
+            break;
+#endif
+
 #if HAS_CHAMBER_API()
         case 141:
             PrusaGcodeSuite::M141();

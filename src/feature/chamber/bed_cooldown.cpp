@@ -11,6 +11,8 @@
 #include <timing.h>
 #include <xl_enclosure.hpp>
 
+#include <algorithm>
+
 #if HAS_POWER_PANIC()
     #include <power_panic.hpp>
 #endif
@@ -66,17 +68,18 @@ BedCooldown::Run::~Run() {
 }
 
 bool BedCooldown::start(int16_t limit, uint8_t rate) {
+    const int16_t bed_target = thermalManager.degTargetBed();
     const float bed_temperature = thermalManager.degBed();
-    // The comparison is also false on an invalid reading
-    if (run_.has_value() || rate == 0 || !enclosure_heating_enabled() || !(bed_temperature > BedCooldownRamp::end_temperature)) {
+    if (run_.has_value() || has_run_ || rate == 0 || !enclosure_heating_enabled() || !BedCooldownRamp::may_start(bed_target, bed_temperature)) {
         return false;
     }
 
+    has_run_ = true;
     skip_requested_ = false;
     // Before the first target: a power loss from here on saves the bed as off
     active_ = true;
 
-    const BedCooldownRamp ramp(BedCooldownRamp::start_temperature(bed_temperature, limit), rate);
+    const BedCooldownRamp ramp(BedCooldownRamp::start_temperature(bed_temperature, std::min(limit, bed_target)), rate);
     run_.emplace(ramp, ticks_ms());
     thermalManager.setTargetBed(run_->own_target);
     show_status(ramp, 0);
@@ -128,6 +131,12 @@ void BedCooldown::step(bool print_state_allows) {
         thermalManager.setTargetBed(*target);
     }
     show_status(run_->ramp, elapsed_s);
+}
+
+void BedCooldown::release_bed() {
+    if (run_.has_value()) {
+        end(Bed::leave);
+    }
 }
 
 void BedCooldown::end(Bed bed) {

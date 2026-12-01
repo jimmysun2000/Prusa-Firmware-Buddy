@@ -18,6 +18,7 @@
 #include <tool_index.hpp>
 #include <utils/storage/strong_index_array.hpp>
 #include <option/has_indx.h>
+#include <option/xl_enclosure_support.h>
 
 #include <serial_printing.hpp>
 #include <bsod/bsod.h>
@@ -196,6 +197,14 @@ namespace call_manually {
 
 // called to set target bed (sets both marlin_vars and thermal_manager)
 void set_target_bed(int16_t value);
+
+#if XL_ENCLOSURE_SUPPORT()
+/// Hands a bed-off of a file print's G-code over to the bed cool-down: in the Printing and Finishing_WaitIdle states,
+/// a running cool-down keeps the bed, otherwise one starts from the current bed target if the print gets one and
+/// it is not a dry run. Marlin thread only.
+/// \returns whether the cool-down runs; the bed-off is then not to be applied
+bool take_over_print_bed_off();
+#endif
 
 bool get_media_inserted();
 

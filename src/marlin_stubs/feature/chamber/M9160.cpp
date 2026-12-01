@@ -1,7 +1,9 @@
 #include <marlin_stubs/PrusaGcodeSuite.hpp>
 
 #include <config_store/store_instance.hpp>
+#include <core/serial.h>
 #include <feature/chamber/bed_cooldown.hpp>
+#include <gcode/parser.h>
 #include <marlin_server.hpp>
 #include <module/temperature.h>
 
@@ -12,21 +14,23 @@
 /**
  *### M9160: Start the bed cool-down in the XL enclosure
  *
- * Starts the controlled bed cool-down the firmware runs by itself after a
- * print that heated the enclosure through the bed, and returns at once; the
- * cool-down runs in the background. It steps the bed target down from the
- * measured bed temperature by whole degrees at the given rate and switches
- * the bed off at 50 °C, then waits for the bed to get to 50 °C, at most 60
- * minutes from the start. The filtration fan is held off meanwhile. Switches
- * the nozzles off when the cool-down starts.
+ * Starts the controlled bed cool-down and returns at once; the cool-down runs
+ * in the background. The firmware starts the same cool-down by itself when a
+ * print that heated the enclosure through the bed switches its motors or its
+ * bed off at the end. It steps the bed target down from the measured bed
+ * temperature by whole degrees at the given rate and switches the bed off at
+ * 50 °C, then waits for the bed to get to 50 °C, at most 60 minutes from the
+ * start. The filtration fan is held off meanwhile. Switches the nozzles off
+ * when the cool-down starts.
  *
  * Does nothing unless the print is finishing or finished, Chamber Heating is
- * on, the enclosure is active and the bed is above 50 °C, or while a
- * cool-down runs. The cool-down ends with the bed off on Skip or Stop on the
- * print screen, when the print leaves the finishing and finished states, when
- * Chamber Heating or the enclosure is switched off, and when an electronics
- * overheat warning is shown. A bed temperature set by anything else ends it
- * and stays.
+ * on, the enclosure is active, and both the bed target and the bed are above
+ * 50 °C; nor while a cool-down runs or once one has run in this print. The
+ * cool-down never starts above the bed target and never raises it. It ends
+ * with the bed off on Skip or Stop on the print screen, when the print leaves
+ * the printing, finishing and finished states, when Chamber Heating or the
+ * enclosure is switched off, and when an electronics overheat warning is
+ * shown. A bed temperature set by anything else ends it and stays.
  *
  *#### Usage
  *
@@ -60,3 +64,22 @@ void PrusaGcodeSuite::M9160() {
 }
 
 /** @}*/
+
+bool PrusaGcodeSuite::M140_M190_pre_hook() {
+    // Marlin's handlers ignore the command then
+    if (DEBUGGING(DRYRUN)) {
+        return false;
+    }
+
+    // Reads the target the way Marlin's handlers do: S, or R for M190 only without S
+    if (!parser.seenval('S') && !(parser.codenum == 190 && parser.seenval('R'))) {
+        return false;
+    }
+
+    if (static_cast<int16_t>(parser.value_celsius()) != 0) {
+        buddy::bed_cooldown().release_bed();
+        return false;
+    }
+
+    return marlin_server::take_over_print_bed_off();
+}

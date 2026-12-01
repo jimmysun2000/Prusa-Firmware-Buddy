@@ -47,6 +47,13 @@ public:
         return static_cast<int16_t>(measured_bed);
     }
 
+    /// \returns whether a cool-down may start with the bed target at \p bed_target [°C] and the bed measured at
+    /// \p measured_bed [°C]: both above end_temperature, so it never switches on a bed that is off; false on an
+    /// invalid reading
+    static constexpr bool may_start(int16_t bed_target, float measured_bed) {
+        return bed_target > end_temperature && measured_bed > end_temperature;
+    }
+
     /// \returns whether someone else has set the bed target: it is \p bed_target while the cool-down last set \p own_target.
     /// A target set to the very value the cool-down holds cannot be told apart and does not count.
     static constexpr bool is_overridden(int16_t bed_target, int16_t own_target) {

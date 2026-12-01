@@ -203,6 +203,12 @@ void M9150(); //< Set stealth mode
 
 #if XL_ENCLOSURE_SUPPORT()
 void M9160(); ///< Bed cool-down in the XL enclosure after a print
+
+/// Runs before Marlin's M140 and M190, on the already parsed command.
+/// A bed-off of a file print goes to the bed cool-down (marlin_server::take_over_print_bed_off()); any other bed
+/// target ends a running cool-down, which leaves the bed to the command. Nothing happens in a dry run.
+/// \returns whether the command is consumed; Marlin's handler runs unchanged otherwise
+bool M140_M190_pre_hook();
 #endif
 
 #if PRINTER_IS_PRUSA_XL()

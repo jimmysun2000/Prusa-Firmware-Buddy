@@ -23,16 +23,26 @@ class BedCooldown : public Uncopyable {
 public:
     constexpr BedCooldown() = default;
 
-    /// Starts the cool-down at the measured bed temperature rounded down, at most \p limit [°C], dropping at \p rate
-    /// [0.1 °C/min]. Sets the first bed target right away. Does not touch the nozzles.
-    /// Does nothing if it already runs, \p rate is 0, Chamber Heating is off or the enclosure is inactive, or the
-    /// measured bed is at or below BedCooldownRamp::end_temperature or invalid.
+    /// Starts the cool-down at the measured bed temperature rounded down, at most the current bed target and \p limit
+    /// [°C], dropping at \p rate [0.1 °C/min]. Sets the first bed target right away. Does not touch the nozzles.
+    /// Does nothing if it already runs or has run since reset_for_print(), \p rate is 0, Chamber Heating is off or the
+    /// enclosure is inactive, or the bed target or the measured bed is at or below BedCooldownRamp::end_temperature
+    /// (see BedCooldownRamp::may_start()); so it never switches on a bed that is off.
     /// \returns whether it started
     bool start(int16_t limit, uint8_t rate);
+
+    /// Allows start() again; a cool-down runs at most once per print, so its time limit cannot be extended.
+    /// To be called when a print starts.
+    void reset_for_print() {
+        has_run_ = false;
+    }
 
     /// To be called from every marlin cycle, nested loops included.
     /// \param print_state_allows whether the print is in a state the cool-down runs in; it ends with the bed off otherwise
     void step(bool print_state_allows);
+
+    /// Ends a running cool-down, leaving the bed target alone: something else is about to set it
+    void release_bed();
 
     /// Safe from any thread and from interrupts.
     /// Stays true until the cool-down has released the bed, so a power loss while it is true can save the bed as off.
@@ -72,6 +82,7 @@ private:
     };
 
     std::optional<Run> run_;
+    bool has_run_ = false;
 
     static_assert(std::atomic<bool>::is_always_lock_free, "is_active() is read from the power-fail interrupt");
     std::atomic<bool> active_ = false;
