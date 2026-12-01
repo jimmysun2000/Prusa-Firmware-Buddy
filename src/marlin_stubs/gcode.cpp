@@ -24,6 +24,11 @@
 #include <option/has_nozzle_cleaner.h>
 #include <option/has_heaters_selftest_gcode.h>
 #include <option/has_wastebin_fill_tracking.h>
+#include <option/has_auto_retract.h>
+
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+    #include <marlin_server.hpp>
+#endif
 
 #if HAS_LOADCELL()
     #include "loadcell.hpp"
@@ -100,6 +105,17 @@ bool GcodeSuite::process_parsed_command_custom(bool no_ok) {
         case 140:
         case 190:
             processed = PrusaGcodeSuite::M140_M190_pre_hook();
+            break;
+#endif
+
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+        case 18:
+        case 84:
+            // Marlin's handler switches X and Y off unless the command only sets the timeout or names only other axes
+            if (!parser.seenval('S') && (!parser.seen("XYZE") || parser.seen('X') || parser.seen('Y'))) {
+                marlin_server::before_print_motors_off();
+            }
+            processed = false;
             break;
 #endif
 

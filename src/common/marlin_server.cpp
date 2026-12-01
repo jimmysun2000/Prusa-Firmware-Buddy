@@ -1060,6 +1060,22 @@ static void cycle() {
     commit_fsm_states();
 }
 
+#if HAS_AUTO_RETRACT()
+/// Overwrites the retracted distances in persistent storage with the temporary ones from FilamentTracker
+static void save_tracked_retracted_distances() {
+    // During multi tool printing, slicer handles retraction/ramming and keeps FW in the dark
+    // FilamentTracker keeps track of retracted distances on each hotend
+    for (auto tool : PhysicalToolIndex::all()) {
+        const auto dist = buddy::filament_tracker().get_retracted_distance(tool);
+        // Do not save filament_tracker value before it was validated
+        if (dist.has_value()) {
+            // update only used hotends
+            buddy::auto_retract().set_retracted_distance(tool, dist);
+        }
+    }
+}
+#endif
+
 /// Function that is called just before finalize_print, before the steppers are possibly disabled
 /// \retval true the function did its job and we can continue with the state machine
 /// \retval false the function is not ready yet, we need to call it later again (loop in the same state)
@@ -1072,17 +1088,7 @@ static bool pre_finalize_print([[maybe_unused]] bool finished) {
 #endif
 
 #if HAS_AUTO_RETRACT()
-    // During multi tool printing, slicer handles retraction/ramming and keeps FW in the dark
-    // FilamentTracker keeps track of retracted distances on each hotend
-    // This overwrites retracted distances in persistent storage with temporary ones from FilamentTracker
-    for (auto tool : PhysicalToolIndex::all()) {
-        const auto dist = buddy::filament_tracker().get_retracted_distance(tool);
-        // Do not save filament_tracker value before it was validated
-        if (dist.has_value()) {
-            // update only used hotends
-            buddy::auto_retract().set_retracted_distance(tool, dist);
-        }
-    }
+    save_tracked_retracted_distances();
 #endif
 
 #if HAS_MMU2()
@@ -1099,7 +1105,8 @@ static bool pre_finalize_print([[maybe_unused]] bool finished) {
         if (true) {
     #if HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
         // The stock end G-code parks the tool before the print is finalized,
-        // leaving the in-place auto retract below without a tool to work on
+        // leaving the in-place auto retract below without a tool to work on.
+        // A tool already retracted before the print's motors-off is left alone.
         if (finished) {
             if (const auto last_parked_tool = prusa_toolchanger.last_parked_tool()) {
                 buddy::auto_retract().retract_parked_tool(*last_parked_tool);
@@ -2340,6 +2347,21 @@ namespace {
 
 bool take_over_print_bed_off() {
     return is_print_gcode_running() && (buddy::bed_cooldown().is_active() || start_print_bed_cooldown());
+}
+#endif
+
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+void before_print_motors_off() {
+    if (server.print_is_serial || (server.print_state != State::Printing && server.print_state != State::Finishing_WaitIdle)) {
+        return;
+    }
+
+    // With the axes still homed and the nozzle still hot, the retract needs neither homing nor reheating
+    if (const auto last_parked_tool = prusa_toolchanger.last_parked_tool();
+        last_parked_tool.has_value() && std::holds_alternative<NoTool>(PhysicalToolIndex::currently_selected())) {
+        save_tracked_retracted_distances();
+        buddy::auto_retract().retract_parked_tool(*last_parked_tool);
+    }
 }
 #endif
 

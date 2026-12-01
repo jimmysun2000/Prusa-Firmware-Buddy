@@ -17,8 +17,11 @@
 #include <utils/publisher.hpp>
 #include <tool_index.hpp>
 #include <utils/storage/strong_index_array.hpp>
+#include <option/has_auto_retract.h>
 #include <option/has_indx.h>
+#include <option/has_toolchanger.h>
 #include <option/xl_enclosure_support.h>
+#include <printers.h>
 
 #include <serial_printing.hpp>
 #include <bsod/bsod.h>
@@ -204,6 +207,13 @@ void set_target_bed(int16_t value);
 /// it is not a dry run. Marlin thread only.
 /// \returns whether the cool-down runs; the bed-off is then not to be applied
 bool take_over_print_bed_off();
+#endif
+
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+/// To be called when a file print's G-code is about to switch the X and Y motors off, which un-homes the axes.
+/// In the Printing and Finishing_WaitIdle states, retracts the filament of the last parked tool while no tool is
+/// picked (see buddy::AutoRetract::retract_parked_tool()). Marlin thread only.
+void before_print_motors_off();
 #endif
 
 bool get_media_inserted();
