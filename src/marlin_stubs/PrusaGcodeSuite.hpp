@@ -202,7 +202,7 @@ void M9141(); //< Get stealth mode status
 void M9150(); //< Set stealth mode
 
 #if XL_ENCLOSURE_SUPPORT()
-void M9160(); ///< Bed cool-down in the XL enclosure after a print
+void M9160(); ///< Start the bed cool-down in the XL enclosure
 
 /// Runs before Marlin's M140 and M190, on the already parsed command.
 /// A bed-off of a file print goes to the bed cool-down (marlin_server::take_over_print_bed_off()); any other bed

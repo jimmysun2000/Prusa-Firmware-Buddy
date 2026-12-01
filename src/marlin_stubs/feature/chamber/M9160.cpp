@@ -15,13 +15,17 @@
  *### M9160: Start the bed cool-down in the XL enclosure
  *
  * Starts the controlled bed cool-down and returns at once; the cool-down runs
- * in the background. The firmware starts the same cool-down by itself when a
- * print that heated the enclosure through the bed switches its motors or its
- * bed off at the end. It steps the bed target down from the measured bed
+ * in the background. It steps the bed target down from the measured bed
  * temperature by whole degrees at the given rate and switches the bed off at
  * 50 °C, then waits for the bed to get to 50 °C, at most 60 minutes from the
- * start. The filtration fan is held off meanwhile. Switches the nozzles off
- * when the cool-down starts.
+ * start. Once the print is finishing or finished, the filtration fan is held
+ * off and the safety timer is held until the cool-down ends. Switches the
+ * nozzles off when the cool-down starts.
+ *
+ * For a file print that heated the enclosure through the bed, the firmware
+ * starts the same cool-down by itself: at a bed-off in the print's G-code,
+ * wherever it is in the file; when the print switches its X and Y motors off
+ * with every tool parked; and when the print finishes with the bed still on.
  *
  * Does nothing unless the print is finishing or finished, Chamber Heating is
  * on, the enclosure is active, and both the bed target and the bed are above
