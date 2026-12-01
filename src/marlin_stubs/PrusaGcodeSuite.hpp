@@ -213,7 +213,7 @@ bool M140_M190_pre_hook();
 
 #if PRINTER_IS_PRUSA_XL()
 void M9170(); ///< Whole bed mesh measurement at temperature, started from the Bed Mesh screen
-void M9171(); ///< Retract of the parked tools handed over by a stopping print (internal)
+void M9171(); ///< Retract of several parked tools handed over by a finishing or stopping print (internal)
 #endif
 
 void M9200(); //< Re-load IS settings from config store

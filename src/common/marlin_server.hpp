@@ -134,9 +134,10 @@ void print_abort_retracting_tools();
 /// as it can be told before the stop; updated once a second. The print screen asks the owner only then. Any thread.
 bool print_abort_may_retract_tools();
 
-/// Runs, once, the retract after a stop that print_abort_retracting_tools() asked for and the rule approved, which the
-/// stopping print handed over. The print waits for it before it switches the motors off. Does nothing without such a
-/// pending hand-over, so M9171 typed by a host or found in a file does nothing. For M9171 only. Marlin thread only.
+/// Runs, once, the retract of several parked tools that the finishing or stopping print handed over: the retract of the
+/// used tools at the print end, or the one after a stop that print_abort_retracting_tools() asked for and the rule
+/// approved. The print waits for it before it switches the motors off. Does nothing without such a pending hand-over,
+/// so M9171 typed by a host or found in a file does nothing. For M9171 only. Marlin thread only.
 void run_tools_retract_handover();
 #endif
 

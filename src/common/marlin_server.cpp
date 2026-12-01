@@ -391,6 +391,8 @@ namespace {
         /// A retract of several parked tools that pre_finalize_print() hands over to M9171
         enum class ToolsRetract : uint8_t {
             none,
+            /// The print end retract of the used tools, for end G-code that did not switch the motors off
+            print_end,
             /// The retract of the other used tools after a stop, approved by buddy::stop_retract::may_retract_tools()
             stop,
         };
@@ -1268,6 +1270,27 @@ namespace {
         return true;
     }
 
+    /// For end G-code that did not switch the motors off: hands the retract of the used tools over to M9171, but only
+    /// if retract_tools_used_by_print() has something to do: not after it ended early in this print, not after a fault.
+    /// \returns whether it was handed over
+    bool hand_over_print_end_retract() {
+        if (print_end_retract_ended_early
+            || retract_blocked_by_fault()
+            || !std::holds_alternative<NoTool>(PhysicalToolIndex::currently_selected())
+            || !prusa_toolchanger.is_toolchanger_enabled()
+            || !config_store().auto_retract_enabled.get()
+            || DEBUGGING(DRYRUN)
+            || planner.draining()) {
+            return false;
+        }
+
+        auto tools = tools_used_by_print();
+        if (const auto last_parked_tool = prusa_toolchanger.last_parked_tool()) {
+            tools.set(last_parked_tool->to_raw());
+        }
+        return buddy::auto_retract().tools_needing_retract(tools).any() && hand_over_tools_retract(PrintState::ToolsRetract::print_end);
+    }
+
     /// After a stop that asked for it and once the tool on the head had its retract in place: if
     /// buddy::stop_retract::may_retract_tools() allows it, hands the retract of the other used tools over to M9171.
     /// Decides before anything moves. \returns whether it was handed over
@@ -1372,6 +1395,10 @@ namespace {
         if (std::exchange(print_state.tools_retract_pending, false)) {
             log_warning(MarlinServer, "M9171 did not run, the retract of the parked tools is withdrawn");
         }
+        if (print_state.tools_retract == PrintState::ToolsRetract::print_end) {
+            // As without the hand-over, a tool left on the head gets its retract in place
+            buddy::auto_retract().maybe_retract_from_nozzle();
+        }
         return true;
     }
 
@@ -1439,8 +1466,8 @@ static bool retract_filament_before_finalize([[maybe_unused]] bool finished) {
         // The stock end G-code parks the tool before the print is finalized,
         // leaving the in-place auto retract below without a tool to work on.
         // Tools already retracted before the print's motors-off are left alone.
-        if (finished) {
-            retract_tools_used_by_print();
+        if (finished && hand_over_print_end_retract()) {
+            return false;
         }
     #endif
         buddy::auto_retract().maybe_retract_from_nozzle();
@@ -2107,13 +2134,19 @@ bool print_abort_may_retract_tools() {
 }
 
 void run_tools_retract_handover() {
-    if (!print_state.tools_retract_pending || print_state.tools_retract != PrintState::ToolsRetract::stop || server.print_state != State::Aborting_UnloadFilament) {
+    const bool state_matches = (print_state.tools_retract == PrintState::ToolsRetract::stop && server.print_state == State::Aborting_UnloadFilament)
+        || (print_state.tools_retract == PrintState::ToolsRetract::print_end && server.print_state == State::Finishing_UnloadFilament);
+    if (!print_state.tools_retract_pending || !state_matches) {
         return;
     }
     print_state.tools_retract_pending = false;
     AutoRestore running(print_state.tools_retract_running, true);
 
-    run_stop_retract();
+    if (print_state.tools_retract == PrintState::ToolsRetract::stop) {
+        run_stop_retract();
+    } else {
+        retract_tools_used_by_print();
+    }
 }
 #endif
 
