@@ -102,6 +102,10 @@
 #include <gcode/gcode_reader_restore_info.hpp>
 #include <feature/safety_timer/safety_timer.hpp>
 #include <option/xbuddy_extension_variant.h>
+#include <option/xl_enclosure_support.h>
+#if XL_ENCLOSURE_SUPPORT()
+    #include <feature/chamber/bed_cooldown.hpp>
+#endif
 
 namespace {
 
@@ -1058,6 +1062,12 @@ void ac_fault_isr() {
         state_buf.planner.current_profile = static_cast<uint8_t>(buddy::active_motor_current_profile());
 #endif
         state_buf.planner.target_bed = thermalManager.degTargetBed();
+#if XL_ENCLOSURE_SUPPORT()
+        // The bed is on its way down, it stays off after the power returns. One lock-free atomic load, safe here.
+        if (buddy::bed_cooldown().is_active()) {
+            state_buf.planner.target_bed = 0;
+        }
+#endif
 #if HAS_MODULAR_BED()
         state_buf.planner.enabled_bedlets_mask = thermalManager.getEnabledBedletMask();
 #endif

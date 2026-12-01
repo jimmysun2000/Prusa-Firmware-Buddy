@@ -34,7 +34,8 @@ public:
     /// \param print_state_allows whether the print is in a state the cool-down runs in; it ends with the bed off otherwise
     void step(bool print_state_allows);
 
-    /// Safe from any thread
+    /// Safe from any thread and from interrupts.
+    /// Stays true until the cool-down has released the bed, so a power loss while it is true can save the bed as off.
     bool is_active() const {
         return active_;
     }
@@ -71,6 +72,8 @@ private:
     };
 
     std::optional<Run> run_;
+
+    static_assert(std::atomic<bool>::is_always_lock_free, "is_active() is read from the power-fail interrupt");
     std::atomic<bool> active_ = false;
     std::atomic<bool> skip_requested_ = false;
 };

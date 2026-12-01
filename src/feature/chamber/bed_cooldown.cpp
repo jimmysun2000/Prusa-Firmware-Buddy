@@ -6,9 +6,14 @@
 #include <marlin_server.hpp>
 #include <module/temperature.h>
 #include <option/has_dwarf.h>
+#include <option/has_power_panic.h>
 #include <option/has_remote_bed.h>
 #include <timing.h>
 #include <xl_enclosure.hpp>
+
+#if HAS_POWER_PANIC()
+    #include <power_panic.hpp>
+#endif
 
 namespace buddy {
 
@@ -39,6 +44,7 @@ namespace {
         });
     }
 
+    /// Not a function-local static, whose guarded initialization could block: the power-fail interrupt reads is_active()
     constinit BedCooldown instance;
 
 } // namespace
@@ -67,6 +73,7 @@ bool BedCooldown::start(int16_t limit, uint8_t rate) {
     }
 
     skip_requested_ = false;
+    // Before the first target: a power loss from here on saves the bed as off
     active_ = true;
 
     const BedCooldownRamp ramp(BedCooldownRamp::start_temperature(bed_temperature, limit), rate);
@@ -80,6 +87,13 @@ void BedCooldown::step(bool print_state_allows) {
     if (!run_.has_value()) {
         return;
     }
+
+#if HAS_POWER_PANIC()
+    // The power panic handling owns the heaters from the moment the power fails
+    if (power_panic::panic_is_active()) {
+        return;
+    }
+#endif
 
     if (BedCooldownRamp::is_overridden(thermalManager.degTargetBed(), run_->own_target)) {
         end(Bed::leave);
@@ -122,6 +136,7 @@ void BedCooldown::end(Bed bed) {
     }
     run_.reset();
     print_status_message().clear_background();
+    // Last: a power loss until here still saves the bed as off
     active_ = false;
 }
 
