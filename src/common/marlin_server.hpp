@@ -212,8 +212,9 @@ bool take_over_print_bed_off();
 #if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
 /// To be called when a file print's G-code is about to switch the X and Y motors off, which un-homes the axes.
 /// In the Printing and Finishing_WaitIdle states and only while no tool is picked, starts the bed cool-down as a
-/// bed-off would (see take_over_print_bed_off()), then retracts the filament of the last parked tool (see
-/// buddy::AutoRetract::retract_parked_tool()). Neither of the two depends on the other. Marlin thread only.
+/// bed-off would (see take_over_print_bed_off()), then retracts the filament of every parked tool the print used,
+/// the last parked tool first, and switches each nozzle off after its retract (see
+/// buddy::AutoRetract::retract_parked_tools()). Neither of the two depends on the other. Marlin thread only.
 void before_print_motors_off();
 #endif
 

@@ -1076,6 +1076,46 @@ static void save_tracked_retracted_distances() {
 }
 #endif
 
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+namespace {
+
+    /// \returns the tools that hold the filaments the print's G-code uses, through the current tool mapping and spool joins.
+    /// Empty while the G-code info is not loaded and for G-code without filament usage data.
+    buddy::AutoRetract::ToolSet tools_used_by_print() {
+        buddy::AutoRetract::ToolSet tools;
+        auto &gcode_info = GCodeInfo::getInstance();
+        if (gcode_info.is_loaded()) {
+            gcode_info.for_each_used_extruder([&]([[maybe_unused]] GcodeToolIndex, VirtualToolIndex virtual_tool, const GCodeInfo::ExtruderInfo &) {
+                tools.set(virtual_tool.to_physical().to_raw());
+            });
+        }
+        return tools;
+    }
+
+    /// Retracts the filament of every parked tool the print used and of the last parked tool, that one first while
+    /// it is still hot. Each nozzle is switched off right after its retract. Does nothing while a tool is picked.
+    void retract_tools_used_by_print() {
+        if (!std::holds_alternative<NoTool>(PhysicalToolIndex::currently_selected())) {
+            return;
+        }
+
+        const auto last_parked_tool = prusa_toolchanger.last_parked_tool();
+        auto tools = tools_used_by_print();
+        if (last_parked_tool.has_value()) {
+            tools.set(last_parked_tool->to_raw());
+        }
+
+        buddy::auto_retract().retract_parked_tools(tools,
+            {
+                .first = last_parked_tool,
+                .switch_off_retracted = true,
+                .show_wait_dialog = false,
+            });
+    }
+
+} // namespace
+#endif
+
 /// Function that is called just before finalize_print, before the steppers are possibly disabled
 /// \retval true the function did its job and we can continue with the state machine
 /// \retval false the function is not ready yet, we need to call it later again (loop in the same state)
@@ -2366,11 +2406,9 @@ void before_print_motors_off() {
     start_print_bed_cooldown();
     #endif
 
-    // With the axes still homed and the nozzle still hot, the retract needs neither homing nor reheating
-    if (const auto last_parked_tool = prusa_toolchanger.last_parked_tool()) {
-        save_tracked_retracted_distances();
-        buddy::auto_retract().retract_parked_tool(*last_parked_tool);
-    }
+    // With the axes still homed and the last tool still hot, the retract needs no homing and the least reheating
+    save_tracked_retracted_distances();
+    retract_tools_used_by_print();
 }
 #endif
 
