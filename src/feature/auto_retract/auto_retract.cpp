@@ -43,6 +43,9 @@ using namespace auto_retract_detail;
 static_assert(!AutoRetract::supports_cold_unload || STANDARD_RETRACT_LENGTH < AutoRetract::full_retract_distance);
 
 #if PRINTER_IS_PRUSA_XL()
+// The quick retract leaves an unshaped tip, so it must not count as retracted
+static_assert(AutoRetract::no_ramming_retract_distance < AutoRetract::full_retract_distance);
+
 namespace {
 
 /// @returns whether a stop has dropped moves since @p throw_count_before was taken, even one already over
@@ -443,7 +446,7 @@ void AutoRetract::ensure_retracted_no_ramming(float purge_length) {
     const auto physical_tool = virtual_tool.to_physical();
 
     debug_assert(purge_length >= 0.0f); // no sense having negative purge length
-    if (this->retracted_distance(physical_tool) >= full_retract_distance) {
+    if (this->retracted_distance(physical_tool) >= no_ramming_retract_distance) {
         return; // should not do anything when already retracted more than standard distance
     }
 
@@ -469,7 +472,7 @@ void AutoRetract::ensure_retracted_no_ramming(float purge_length) {
         }
         // Retract
         const float retracted_distance = this->retracted_distance(physical_tool).value_or(0.f);
-        const float retract_amount = full_retract_distance - retracted_distance;
+        const float retract_amount = no_ramming_retract_distance - retracted_distance;
         mapi::extruder_move(-retract_amount, buddy::standard_feedrates::extruder(buddy::standard_feedrates::Extruder::retract, filament));
         planner.synchronize();
 #if PRINTER_IS_PRUSA_XL()
@@ -478,7 +481,7 @@ void AutoRetract::ensure_retracted_no_ramming(float purge_length) {
 #else
         constexpr bool completed = true;
 #endif
-        set_retracted_distance(physical_tool, completed ? std::optional<float>(full_retract_distance) : std::nullopt);
+        set_retracted_distance(physical_tool, completed ? std::optional<float>(no_ramming_retract_distance) : std::nullopt);
     }
 
     // Reach back to original temp

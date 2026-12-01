@@ -36,12 +36,24 @@ public:
 
 #if HAS_NEXTRUDER()
     /// Minimum retract distance for the filament to be considered auto-retracted. Auto-retracted filaments can be unloaded without heating.
+    /// On the XL only the ramming gets this far, so every auto-retracted filament has a shaped tip.
+    #if PRINTER_IS_PRUSA_XL()
+    static constexpr float full_retract_distance = 55.f; // mm
+    #else
     static constexpr float full_retract_distance = 20.f; // mm
+    #endif
+
+    /// Retract distance of the quick retract without ramming
+    static constexpr float no_ramming_retract_distance = 20.f; // mm
+
     static constexpr bool supports_cold_unload = true;
 
 #elif HAS_INDX_HEAD()
     /// Retraction distance for a standard auto retract sequence
     static constexpr float full_retract_distance = 8.f; // mm
+
+    /// Retract distance of the quick retract without ramming
+    static constexpr float no_ramming_retract_distance = full_retract_distance;
 
     /// In parked tools, the only thing holding the filament is the nozzle
     /// Thus we cannot auto-retract to the level that would allow cold unload
