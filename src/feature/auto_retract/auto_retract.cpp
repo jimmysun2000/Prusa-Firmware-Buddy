@@ -58,6 +58,17 @@ int32_t extruder_steps() {
     return stepper.position(E_AXIS_N(active_extruder));
 }
 
+/// @returns whether the nozzle of @p tool is, or is about to get, too cold to move the filament,
+///   whether cold extrusion happens to be allowed or not
+bool too_cold_to_extrude(PhysicalToolIndex tool) {
+    // No filament can be set to a nozzle temperature below EXTRUDE_MINTEMP, so M302 cannot lower this
+    const int16_t min_temp = std::max<int16_t>(thermalManager.extrude_min_temp, EXTRUDE_MINTEMP);
+    const Hotend &hotend = Hotend::for_tool(tool);
+    const auto temp = hotend.nozzle_temp();
+    // A lowered target ends the heat-up wait at once, while the nozzle may still be hot; it then cools during the strokes
+    return !temp.has_value() || *temp < min_temp || hotend.nozzle_target_temp() < min_temp;
+}
+
 } // namespace
 #endif
 
@@ -171,6 +182,15 @@ void AutoRetract::maybe_retract_from_nozzle(const RetractFromNozzleParams &param
 
     // Finish all pending movements so that the progress reporting is nice
     planner.synchronize();
+
+#if PRINTER_IS_PRUSA_XL()
+    // The heat-up wait also ends when something switches the nozzle off. The planner would then drop the strokes,
+    // or with cold extrusion allowed pull on filament stuck in the nozzle. Nothing has moved, so the record stays.
+    if (too_cold_to_extrude(physical_tool)) {
+        log_warning(MarlinServer, "Auto retract: nozzle %u too cold, not retracting", physical_tool.to_raw());
+        return;
+    }
+#endif
 
     // We might be retracted a bit, deretract to make sure the ramming sequence runs proper
     maybe_deretract_to_nozzle();
@@ -588,7 +608,16 @@ void AutoRetract::ensure_retracted_no_ramming(float purge_length) {
     };
     M109_no_parser(physical_tool, flags_pre);
 
-    {
+#if PRINTER_IS_PRUSA_XL()
+    // As for the ramming; nothing has moved, so the record stays
+    const bool too_cold = too_cold_to_extrude(physical_tool);
+    if (too_cold) {
+        log_warning(MarlinServer, "Auto retract: nozzle %u too cold, not pulling", physical_tool.to_raw());
+    }
+#else
+    constexpr bool too_cold = false;
+#endif
+    if (!too_cold) {
         const auto filament = FilamentType::for_current_tool_heuristic();
 
         BlockEStallDetection estall_blocker;
