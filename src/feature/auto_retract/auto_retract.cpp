@@ -179,12 +179,22 @@ void AutoRetract::maybe_retract_from_nozzle(const RetractFromNozzleParams &param
 
     // restore actual target temperature after autorectract
     const auto original_temp = hotend.nozzle_target_temp();
-    ScopeGuard temp_restorer([&]() {
-        hotend.set_nozzle_target_temp(original_temp);
-    });
 
     // heat up the nozzle (especially important for INDX where nozzle can cool down before autoretract is finished)
     hotend.set_nozzle_target_temp(std::max(original_temp, filament_parameters.nozzle_temperature));
+#if PRINTER_IS_PRUSA_XL()
+    // Read back, the hotend limits the target
+    const auto retract_temp = hotend.nozzle_target_temp();
+#endif
+    ScopeGuard temp_restorer([&]() {
+#if PRINTER_IS_PRUSA_XL()
+        // A target someone else set meanwhile, such as a nozzle switched off, is obeyed
+        if (hotend.nozzle_target_temp() != retract_temp) {
+            return;
+        }
+#endif
+        hotend.set_nozzle_target_temp(original_temp);
+    });
     thermalManager.wait_for_hotend(physical_tool, { .no_wait_for_cooling = true, .early_return_temperature = filament_parameters.nozzle_temperature });
 
 #if HAS_WASTEBIN()
@@ -314,12 +324,6 @@ void AutoRetract::retract_parked_tool(PhysicalToolIndex tool) {
     if (!mapi::park(mapi::ParkingPosition { .z = mapi::ParkingPosition::AtLeast { .above_print = TOOLCHANGE_ZRAISE } })) {
         return;
     }
-
-    Hotend &hotend = Hotend::for_tool(tool);
-    const auto original_target_temp = hotend.nozzle_target_temp();
-    ScopeGuard target_temp_restorer = [&] {
-        hotend.set_nozzle_target_temp(original_target_temp);
-    };
 
     if (!tool_change(tool, tool_return_t::no_return, tool_change_lift_t::no_lift, false)
         || !stdext::holds_value(PhysicalToolIndex::currently_selected(), tool)) {
@@ -622,6 +626,16 @@ void AutoRetract::ensure_retracted_no_ramming(float purge_length) {
     const M109Flags flags_pre = {
         .target_temp = FilamentType::for_tool_heuristic(virtual_tool).parameters().nozzle_temperature,
     };
+#if PRINTER_IS_PRUSA_XL()
+    // Set ahead of the wait, so that a target someone else sets during it can be told apart; a dry run neither sets nor waits
+    Hotend &hotend = Hotend::for_tool(physical_tool);
+    std::optional<Hotend::TargetTemperature> pull_temp;
+    if (!DEBUGGING(DRYRUN)) {
+        hotend.set_nozzle_target_temp(flags_pre.target_temp);
+        // Read back, the hotend limits the target
+        pull_temp = hotend.nozzle_target_temp();
+    }
+#endif
     M109_no_parser(physical_tool, flags_pre);
 
 #if PRINTER_IS_PRUSA_XL()
@@ -658,6 +672,13 @@ void AutoRetract::ensure_retracted_no_ramming(float purge_length) {
 #endif
         set_retracted_distance(physical_tool, completed ? std::optional<float>(no_ramming_retract_distance) : std::nullopt);
     }
+
+#if PRINTER_IS_PRUSA_XL()
+    // A target someone else set meanwhile, such as a nozzle switched off, is obeyed: neither set back nor waited for
+    if (pull_temp.has_value() && hotend.nozzle_target_temp() != *pull_temp) {
+        return;
+    }
+#endif
 
     // Reach back to original temp
     const M109Flags flags_post = {
