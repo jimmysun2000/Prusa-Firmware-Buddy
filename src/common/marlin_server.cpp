@@ -2356,6 +2356,11 @@ void before_print_motors_off() {
         return;
     }
 
+    #if XL_ENCLOSURE_SUPPORT()
+    // So the bed already steps down during the retract
+    start_print_bed_cooldown();
+    #endif
+
     // With the axes still homed and the nozzle still hot, the retract needs neither homing nor reheating
     if (const auto last_parked_tool = prusa_toolchanger.last_parked_tool();
         last_parked_tool.has_value() && std::holds_alternative<NoTool>(PhysicalToolIndex::currently_selected())) {
