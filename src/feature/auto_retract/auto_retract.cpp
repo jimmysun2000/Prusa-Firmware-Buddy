@@ -58,6 +58,19 @@ int32_t extruder_steps() {
     return stepper.position(E_AXIS_N(active_extruder));
 }
 
+/// Extruder distance [mm] the planner has counted but the steppers have not run.
+/// It grows by every extruder move the planner drops, such as when the nozzle is too cold to extrude.
+float unrun_extruder_mm() {
+    return planner.position_float.e - extruder_steps() * planner.mm_per_step[E_AXIS_N(active_extruder)];
+}
+
+/// @returns whether the planner dropped extruder moves since @p unrun_before was taken with unrun_extruder_mm();
+///   valid only while nothing sets the extruder position
+bool extruder_moves_dropped_since(float unrun_before) {
+    // Rounding to whole steps stays within hundredths of a millimetre
+    return std::abs(unrun_extruder_mm() - unrun_before) > 1.0f;
+}
+
 /// @returns whether the nozzle of @p tool is, or is about to get, too cold to move the filament,
 ///   whether cold extrusion happens to be allowed or not
 bool too_cold_to_extrude(PhysicalToolIndex tool) {
@@ -202,6 +215,7 @@ void AutoRetract::maybe_retract_from_nozzle(const RetractFromNozzleParams &param
     // A deretract within the ramming would reset the extruder position
     const bool position_kept = !will_deretract(physical_tool);
     const int32_t start_steps = extruder_steps();
+    const float unrun_before = unrun_extruder_mm();
     int32_t furthest_steps = start_steps;
     // The ramming first puts back what the tracker holds as retracted, so the filament fills the nozzle there
     const float filled_mm = filament_tracker().get_retracted_distance(physical_tool).value_or(0);
@@ -238,8 +252,10 @@ void AutoRetract::maybe_retract_from_nozzle(const RetractFromNozzleParams &param
     }
 
 #if PRINTER_IS_PRUSA_XL()
-    // A stop drops the remaining moves, or all of them when it comes during the heat-up
-    if (!ramming_completed || stopped_since(throw_count_before)) {
+    // A stop drops the remaining moves, or all of them when it comes during the heat-up.
+    // A nozzle switched off during the ramming gets the remaining strokes dropped once it is too cold,
+    // and the ramming still completes.
+    if (!ramming_completed || stopped_since(throw_count_before) || (position_kept && extruder_moves_dropped_since(unrun_before))) {
         const int32_t end_steps = extruder_steps();
         std::optional<float> distance;
         if (position_kept && end_steps != start_steps && !power_panic::ac_fault_triggered) {
@@ -629,11 +645,14 @@ void AutoRetract::ensure_retracted_no_ramming(float purge_length) {
         // Retract
         const float retracted_distance = this->retracted_distance(physical_tool).value_or(0.f);
         const float retract_amount = no_ramming_retract_distance - retracted_distance;
+#if PRINTER_IS_PRUSA_XL()
+        const float unrun_before = unrun_extruder_mm();
+#endif
         mapi::extruder_move(-retract_amount, buddy::standard_feedrates::extruder(buddy::standard_feedrates::Extruder::retract, filament));
         planner.synchronize();
 #if PRINTER_IS_PRUSA_XL()
-        // A stop drops the pull, or all of it when it comes during the heat-up
-        const bool completed = !stopped_since(throw_count_before);
+        // A stop drops the pull, or all of it when it comes during the heat-up; a nozzle gone too cold drops it too
+        const bool completed = !stopped_since(throw_count_before) && !extruder_moves_dropped_since(unrun_before);
 #else
         constexpr bool completed = true;
 #endif
