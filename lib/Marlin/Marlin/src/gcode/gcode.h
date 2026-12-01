@@ -260,6 +260,10 @@ struct G28Flags {
   /// If set to false, homing_failed() function will not be called on homing failure
   // This means that the G28 will return false instead of a crash/redscreen
   bool throw_homing_failed = true;
+
+  /// If set, a failed refinement of the precise homing fails the homing at once, instead of asking to retry,
+  /// abort or ignore it. Relates to HAS_PRECISE_HOMING_COREXY
+  bool fail_unrefined = false;
 };
 
 class GcodeSuite {

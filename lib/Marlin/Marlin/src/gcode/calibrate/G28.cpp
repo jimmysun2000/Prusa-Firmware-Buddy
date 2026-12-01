@@ -1121,6 +1121,10 @@ bool corexy_refine_during_G28(float fr_mm_s, const G28Flags &flags) {
       return false;
     }
 
+    if(flags.fail_unrefined) {
+      return false;
+    }
+
     const auto warning_type = (result == RefineResult::calibrate_from_menu) ? WarningType::HomingCalibrationFromMenuNeeded : WarningType::HomingRefinementFailed;
     const auto prompt_result = marlin_server::prompt_warning(warning_type);
     switch(prompt_result) {
