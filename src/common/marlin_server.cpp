@@ -1146,11 +1146,9 @@ static bool pre_finalize_print([[maybe_unused]] bool finished) {
     #if HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
         // The stock end G-code parks the tool before the print is finalized,
         // leaving the in-place auto retract below without a tool to work on.
-        // A tool already retracted before the print's motors-off is left alone.
+        // Tools already retracted before the print's motors-off are left alone.
         if (finished) {
-            if (const auto last_parked_tool = prusa_toolchanger.last_parked_tool()) {
-                buddy::auto_retract().retract_parked_tool(*last_parked_tool);
-            }
+            retract_tools_used_by_print();
         }
     #endif
         buddy::auto_retract().maybe_retract_from_nozzle();
