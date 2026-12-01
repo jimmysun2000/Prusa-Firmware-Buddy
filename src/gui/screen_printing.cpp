@@ -59,6 +59,10 @@
     #include <gui/screen/screen_bed_mesh.hpp>
 #endif
 
+#if XL_ENCLOSURE_SUPPORT()
+    #include <feature/chamber/bed_cooldown.hpp>
+#endif
+
 using namespace marlin_server;
 
 printing_state_t screen_printing_data_t::GetState() const {
@@ -84,6 +88,24 @@ static bool is_skippable_after_print([[maybe_unused]] printing_state_t state) {
         && config_store().xl_enclosure_bed_heating.get();
 #else
     return false;
+#endif
+}
+
+/// \returns whether the bed cool-down runs after the print has finished
+static bool is_bed_cooldown_after_print() {
+#if XL_ENCLOSURE_SUPPORT()
+    const State print_state = marlin_vars().print_state;
+    return buddy::bed_cooldown().is_active() && (print_state == State::Finished || print_state == State::Exit);
+#else
+    return false;
+#endif
+}
+
+/// Skips the operation that runs after the print has finished
+static void skip_after_print() {
+    skippable_gcode().request_skip();
+#if XL_ENCLOSURE_SUPPORT()
+    buddy::bed_cooldown().request_skip();
 #endif
 }
 
@@ -119,7 +141,11 @@ void screen_printing_data_t::pauseAction() {
         change_print_state();
         break;
     case printing_state_t::SKIPPABLE_OPERATION:
-        skippable_gcode().request_skip();
+        if (is_skippable_after_print(GetState())) {
+            skip_after_print();
+        } else {
+            skippable_gcode().request_skip();
+        }
         change_print_state();
         break;
     case printing_state_t::PAUSED:
@@ -151,7 +177,7 @@ void screen_printing_data_t::stopAction() {
     case printing_state_t::SKIPPABLE_OPERATION:
         if (is_skippable_after_print(GetState())) {
             // Nothing to abort after the print, stop the operation instead
-            skippable_gcode().request_skip();
+            skip_after_print();
             return;
         }
         [[fallthrough]];
@@ -963,7 +989,7 @@ void screen_printing_data_t::change_print_state() {
     if (stop_pressed) {
         st = printing_state_t::ABORTING;
     }
-    if (skippable_gcode().is_running()) {
+    if (skippable_gcode().is_running() || is_bed_cooldown_after_print()) {
         st = printing_state_t::SKIPPABLE_OPERATION;
     }
     if (state__readonly__use_change_print_state != st) {

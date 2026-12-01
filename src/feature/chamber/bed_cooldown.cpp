@@ -1,0 +1,128 @@
+#include "bed_cooldown.hpp"
+
+#include <config_store/store_instance.hpp>
+#include <feature/chamber_filtration/chamber_filtration.hpp>
+#include <feature/print_status_message/print_status_message_mgr.hpp>
+#include <marlin_server.hpp>
+#include <module/temperature.h>
+#include <option/has_dwarf.h>
+#include <option/has_remote_bed.h>
+#include <timing.h>
+#include <xl_enclosure.hpp>
+
+namespace buddy {
+
+namespace {
+
+    /// The checks that need not run every cycle, and the status refresh
+    constexpr uint32_t update_interval_ms = 1000;
+
+    bool enclosure_heating_enabled() {
+        return config_store().xl_enclosure_bed_heating.get() && xl_enclosure.is_active();
+    }
+
+    bool board_overheat_warning() {
+        return marlin_server::is_warning_active(WarningType::BuddyMCUMaxTemp)
+#if HAS_DWARF()
+            || marlin_server::is_warning_active(WarningType::DwarfMCUMaxTemp)
+#endif
+#if HAS_REMOTE_BED()
+            || marlin_server::is_warning_active(WarningType::BedMCUMaxTemp)
+#endif
+            ;
+    }
+
+    void show_status(const BedCooldownRamp &ramp, uint32_t elapsed_s) {
+        print_status_message().set_background<PrintStatusMessage::bed_cooldown>({
+            .progress = { .current = thermalManager.degBed(), .target = BedCooldownRamp::end_temperature },
+            .minutes_left = ramp.minutes_left(elapsed_s),
+        });
+    }
+
+    constinit BedCooldown instance;
+
+} // namespace
+
+BedCooldown &bed_cooldown() {
+    return instance;
+}
+
+BedCooldown::Run::Run(const BedCooldownRamp &ramp, uint32_t start_ms)
+    : ramp(ramp)
+    , start_ms(start_ms)
+    , last_update_ms(start_ms)
+    , own_target(ramp.bed_target(0)) {
+    chamber_filtration().set_post_print_hold(true);
+}
+
+BedCooldown::Run::~Run() {
+    chamber_filtration().set_post_print_hold(false);
+}
+
+bool BedCooldown::start(int16_t limit, uint8_t rate) {
+    const float bed_temperature = thermalManager.degBed();
+    // The comparison is also false on an invalid reading
+    if (run_.has_value() || rate == 0 || !enclosure_heating_enabled() || !(bed_temperature > BedCooldownRamp::end_temperature)) {
+        return false;
+    }
+
+    skip_requested_ = false;
+    active_ = true;
+
+    const BedCooldownRamp ramp(BedCooldownRamp::start_temperature(bed_temperature, limit), rate);
+    run_.emplace(ramp, ticks_ms());
+    thermalManager.setTargetBed(run_->own_target);
+    show_status(ramp, 0);
+    return true;
+}
+
+void BedCooldown::step(bool print_state_allows) {
+    if (!run_.has_value()) {
+        return;
+    }
+
+    if (BedCooldownRamp::is_overridden(thermalManager.degTargetBed(), run_->own_target)) {
+        end(Bed::leave);
+        return;
+    }
+
+    if (!print_state_allows || skip_requested_) {
+        end(Bed::off);
+        return;
+    }
+
+    const uint32_t now_ms = ticks_ms();
+    if (ticks_diff(now_ms, run_->last_update_ms) < static_cast<int32_t>(update_interval_ms)) {
+        return;
+    }
+    run_->last_update_ms = now_ms;
+
+    if (!enclosure_heating_enabled() || board_overheat_warning()) {
+        end(Bed::off);
+        return;
+    }
+
+    const uint32_t elapsed_s = static_cast<uint32_t>(ticks_diff(now_ms, run_->start_ms)) / 1000;
+    const auto target = run_->ramp.next_target(elapsed_s, thermalManager.degBed());
+    if (!target.has_value()) {
+        end(Bed::off);
+        return;
+    }
+
+    if (*target != run_->own_target) {
+        run_->own_target = *target;
+        thermalManager.setTargetBed(*target);
+    }
+    show_status(run_->ramp, elapsed_s);
+}
+
+void BedCooldown::end(Bed bed) {
+    if (bed == Bed::off) {
+        thermalManager.setTargetBed(0);
+    }
+    run_.reset();
+    print_status_message().clear_background();
+    active_ = false;
+}
+
+} // namespace buddy

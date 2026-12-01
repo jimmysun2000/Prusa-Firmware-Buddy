@@ -2,6 +2,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <limits>
+
 using buddy::BedCooldownRamp;
 
 TEST_CASE("bed_cooldown_ramp::starts_at_start_temperature") {
@@ -104,4 +107,78 @@ TEST_CASE("bed_cooldown_ramp::huge_elapsed_time") {
     const BedCooldownRamp ramp(110, 30);
     CHECK(ramp.bed_target(UINT32_MAX) == 0);
     CHECK(ramp.minutes_left(UINT32_MAX) == 0);
+}
+
+TEST_CASE("bed_cooldown_ramp::start_temperature_never_above_measured_or_limit") {
+    CHECK(BedCooldownRamp::start_temperature(104.9f, 105) == 104);
+    CHECK(BedCooldownRamp::start_temperature(105.0f, 105) == 105);
+    CHECK(BedCooldownRamp::start_temperature(105.4f, 105) == 105);
+    CHECK(BedCooldownRamp::start_temperature(120.0f, 100) == 100);
+    CHECK(BedCooldownRamp::start_temperature(88.7f, 105) == 88);
+
+    for (int16_t limit = -10; limit <= 130; limit++) {
+        for (int tenths = -100; tenths <= 1400; tenths++) {
+            const float measured = tenths / 10.0f;
+            const int16_t start = BedCooldownRamp::start_temperature(measured, limit);
+            CHECK(start <= limit);
+            CHECK(start <= std::max(measured, 0.0f));
+        }
+    }
+}
+
+TEST_CASE("bed_cooldown_ramp::start_temperature_invalid_reading") {
+    CHECK(BedCooldownRamp::start_temperature(std::numeric_limits<float>::quiet_NaN(), 105) == 0);
+    CHECK(BedCooldownRamp::start_temperature(-std::numeric_limits<float>::infinity(), 105) == 0);
+    CHECK(BedCooldownRamp::start_temperature(std::numeric_limits<float>::infinity(), 105) == 105);
+}
+
+TEST_CASE("bed_cooldown_ramp::next_target") {
+    const BedCooldownRamp ramp(100, 10);
+    CHECK(ramp.next_target(0, 100.0f) == 100);
+    CHECK(ramp.next_target(60, 99.5f) == 99);
+
+    // The bed is switched off, the cool-down waits for the bed
+    CHECK(ramp.next_target(50 * 60, 55.0f) == 0);
+    CHECK(ramp.next_target(50 * 60, 50.1f) == 0);
+}
+
+TEST_CASE("bed_cooldown_ramp::next_target_over") {
+    const BedCooldownRamp ramp(100, 10);
+
+    // At the time limit
+    CHECK(ramp.next_target(BedCooldownRamp::max_duration_s - 1, 60.0f) == 0);
+    CHECK_FALSE(ramp.next_target(BedCooldownRamp::max_duration_s, 60.0f).has_value());
+    CHECK_FALSE(ramp.next_target(UINT32_MAX, 60.0f).has_value());
+
+    // With the bed at or below the end temperature, also while the target is still on
+    CHECK_FALSE(ramp.next_target(50 * 60, 50.0f).has_value());
+    CHECK_FALSE(ramp.next_target(10, 49.0f).has_value());
+
+    // On an invalid reading
+    CHECK_FALSE(ramp.next_target(10, std::numeric_limits<float>::quiet_NaN()).has_value());
+}
+
+TEST_CASE("bed_cooldown_ramp::next_target_never_above_start_and_never_rises") {
+    for (uint8_t rate = BedCooldownRamp::min_rate; rate <= BedCooldownRamp::max_rate; rate++) {
+        const BedCooldownRamp ramp(BedCooldownRamp::start_temperature(104.6f, 105), rate);
+        int16_t previous = ramp.start_temperature();
+        CHECK(previous == 104);
+        for (uint32_t t = 0; t <= BedCooldownRamp::max_duration_s; t++) {
+            const auto target = ramp.next_target(t, 80.0f);
+            if (!target.has_value()) {
+                CHECK(t == BedCooldownRamp::max_duration_s);
+                break;
+            }
+            CHECK(*target <= previous);
+            previous = *target;
+        }
+    }
+}
+
+TEST_CASE("bed_cooldown_ramp::is_overridden") {
+    CHECK_FALSE(BedCooldownRamp::is_overridden(98, 98));
+    CHECK_FALSE(BedCooldownRamp::is_overridden(0, 0));
+    CHECK(BedCooldownRamp::is_overridden(0, 98));
+    CHECK(BedCooldownRamp::is_overridden(110, 98));
+    CHECK(BedCooldownRamp::is_overridden(60, 0));
 }

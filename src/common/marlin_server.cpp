@@ -203,7 +203,7 @@
     #include <feature/chamber/chamber.hpp>
 #endif
 #if XL_ENCLOSURE_SUPPORT()
-    #include <feature/chamber/bed_cooldown_ramp.hpp>
+    #include <feature/chamber/bed_cooldown.hpp>
     #include <feature/chamber/chamber_requirements.hpp>
 #endif
 #if HAS_E2EE_SUPPORT()
@@ -931,6 +931,10 @@ static void cycle() {
     // Some things are somewhat time-sensitive and should be updated even in nested loops
 #if HAS_CHAMBER_API()
     buddy::chamber().step();
+#endif
+
+#if XL_ENCLOSURE_SUPPORT()
+    buddy::bed_cooldown().step(finishing_or_finished());
 #endif
 
 #if HAS_CHAMBER_FILTRATION_API()
@@ -2322,8 +2326,8 @@ namespace {
     }
 
     void start_bed_cooldown(uint8_t rate) {
+        buddy::bed_cooldown().start(print_bed_target, rate);
         thermalManager.disable_hotend();
-        enqueue_gcode_printf("M9160 S%i R%u", static_cast<int>(print_bed_target), static_cast<unsigned>(rate));
     }
 
 } // namespace
