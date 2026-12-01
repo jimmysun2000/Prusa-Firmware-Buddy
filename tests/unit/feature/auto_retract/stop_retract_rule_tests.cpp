@@ -17,7 +17,7 @@ constexpr Conditions allowed {
     .crash_at_stop = false,
     .warning_shown = false,
     .check_failed = false,
-    .filament_dialog_open = false,
+    .dialog_open = false,
     .z_homed = true,
     .clearance = target_clearance,
     .toolchanger_enabled = true,
@@ -39,7 +39,7 @@ Conditions from_bits(uint32_t bits, Entry entry, float clearance) {
         .crash_at_stop = bit(2),
         .warning_shown = bit(3),
         .check_failed = bit(4),
-        .filament_dialog_open = bit(10),
+        .dialog_open = bit(10),
         .z_homed = bit(5),
         .clearance = clearance,
         .toolchanger_enabled = bit(6),
@@ -78,7 +78,7 @@ TEST_CASE("stop_retract_rule::each_condition_alone_denies") {
     CHECK(denied([](Conditions &c) { c.crash_at_stop = true; }));
     CHECK(denied([](Conditions &c) { c.warning_shown = true; }));
     CHECK(denied([](Conditions &c) { c.check_failed = true; }));
-    CHECK(denied([](Conditions &c) { c.filament_dialog_open = true; }));
+    CHECK(denied([](Conditions &c) { c.dialog_open = true; }));
     CHECK(denied([](Conditions &c) { c.z_homed = false; }));
     CHECK(denied([](Conditions &c) { c.clearance = min_clearance - 0.01f; }));
     CHECK(denied([](Conditions &c) { c.clearance = NAN; }));
@@ -89,7 +89,7 @@ TEST_CASE("stop_retract_rule::each_condition_alone_denies") {
 }
 
 TEST_CASE("stop_retract_rule::truth_table") {
-    // Bits of the inputs that must be set; the others (crash, warning, failed check, dry run, filament dialog) must be clear
+    // Bits of the inputs that must be set; the others (crash, warning, failed check, dry run, dialog) must be clear
     constexpr uint32_t required = (1u << 0) | (1u << 1) | (1u << 5) | (1u << 6) | (1u << 7) | (1u << 9);
 
     unsigned allowed_count = 0;

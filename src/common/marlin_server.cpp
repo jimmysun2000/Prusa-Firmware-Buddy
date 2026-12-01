@@ -382,7 +382,7 @@ namespace {
             buddy::stop_retract::Entry entry;
             bool warning_shown;
             bool check_failed;
-            bool filament_dialog_open;
+            bool dialog_open;
         };
 
         /// Set when a stop that asked for the retract of every used tool took effect
@@ -1210,9 +1210,12 @@ namespace {
         }
     }
 
-    /// \returns whether a filament change or load/unload dialog is open
-    bool filament_dialog_open() {
-        return fsm_states[ClientFSM::Load_unload].has_value() || fsm_states[ClientFSM::Preheat].has_value();
+    /// \returns whether a dialog other than the print screen is open, such as a filament change, a quick pause, a failed
+    /// nozzle cleaning, the safety timer or a warning. The Wait dialogs (homing and the like) rank below the print
+    /// screen and do not count.
+    bool dialog_open() {
+        const auto top = fsm_states.get_top();
+        return top.has_value() && top->fsm_type != ClientFSM::Printing;
     }
 
     /// \returns the parked tools that the retract after a stop would retract: those the print's G-code uses, but not
@@ -1250,7 +1253,7 @@ namespace {
             .crash_at_stop = crash_at_stop,
             .warning_shown = fsm_states[ClientFSM::Warning].has_value(),
             .check_failed = any_check_failed(),
-            .filament_dialog_open = filament_dialog_open(),
+            .dialog_open = dialog_open(),
             .z_homed = axes_home_level.is_homed(Z_AXIS, AxisHomeLevel::imprecise),
             .clearance = target_z - planner.max_printed_z,
             .toolchanger_enabled = prusa_toolchanger.is_toolchanger_enabled(),
@@ -1311,7 +1314,7 @@ namespace {
         auto conditions = stop_retract_conditions(request.entry, server.aborting_did_crash_trigger, target_z, other_tools);
         conditions.warning_shown |= request.warning_shown;
         conditions.check_failed |= request.check_failed;
-        conditions.filament_dialog_open |= request.filament_dialog_open;
+        conditions.dialog_open |= request.dialog_open;
         if (!buddy::stop_retract::may_retract_tools(conditions)) {
             log_info(MarlinServer, "Stop: the other tools are not retracted");
             return false;
@@ -2124,7 +2127,7 @@ void print_abort_retracting_tools() {
         .entry = stop_retract_entry(),
         .warning_shown = fsm_states[ClientFSM::Warning].has_value(),
         .check_failed = any_check_failed(),
-        .filament_dialog_open = filament_dialog_open(),
+        .dialog_open = dialog_open(),
     };
 
     begin_abort();

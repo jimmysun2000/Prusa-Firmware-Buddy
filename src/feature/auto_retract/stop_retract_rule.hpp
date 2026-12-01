@@ -47,8 +47,9 @@ struct Conditions {
     /// A fan, temperature or MCU check had failed, at the stop or since
     bool check_failed = false;
 
-    /// A filament change or load/unload dialog was open at the stop, such as a filament runout waiting for the owner
-    bool filament_dialog_open = false;
+    /// A dialog other than the print screen was open, at the stop or when the retract is handed over, such as a
+    /// filament runout or a quick pause waiting for the owner
+    bool dialog_open = false;
 
     bool z_homed = false;
 
@@ -72,7 +73,7 @@ constexpr bool may_retract_tools(const Conditions &c) {
         && !c.crash_at_stop
         && !c.warning_shown
         && !c.check_failed
-        && !c.filament_dialog_open
+        && !c.dialog_open
         && c.z_homed
         // Also false for NaN
         && c.clearance >= min_clearance
