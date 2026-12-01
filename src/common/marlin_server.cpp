@@ -1295,7 +1295,7 @@ namespace {
     /// The retract after a stop, as hand_over_stop_retract() decided it: lowers the bed, homes X and Y, parks the tool
     /// on the head and retracts the other used tools, each nozzle switched off after its retract. Gives up where it is
     /// when a step fails or the moves are dropped. A fault (retract_blocked_by_fault()) at any moment ends it with every
-    /// nozzle off. Every nozzle ends switched off; the bed is not touched.
+    /// nozzle off; a skip (SkippableGCode) ends it early. Every nozzle ends switched off; the bed is not touched.
     void run_stop_retract() {
         log_info(MarlinServer, "Stop: retracting the other tools");
 
@@ -1303,13 +1303,18 @@ namespace {
             thermalManager.disable_hotend();
         };
 
+        // Skip on the print screen. It cannot stop a move or the homing: before the homing it ends the sequence,
+        // later the tool on the head is still parked and no further tool is started.
+        SkippableGCode::Guard skip_guard;
+
         // A fault during the in-place retract was latched without the checks running
         if (retract_blocked_by_fault()) {
             return;
         }
 
         // X and Y are not homed after the stop: nothing moves in X or Y before the bed is lowered, and it is never raised
-        if (!mapi::park({ .z = std::max(current_position.z, print_state.stop_retract_target_z) }) || gcode_exceptions().is_unwinding()) {
+        if (!mapi::park({ .z = std::max(current_position.z, print_state.stop_retract_target_z) }) || gcode_exceptions().is_unwinding()
+            || skip_guard.is_skip_requested()) {
             return;
         }
 
@@ -1323,7 +1328,7 @@ namespace {
             return;
         }
         if (!std::holds_alternative<NoTool>(PhysicalToolIndex::currently_selected()) || planner.draining() || gcode_exceptions().is_unwinding()
-            || retract_blocked_by_fault()) {
+            || skip_guard.is_skip_requested() || retract_blocked_by_fault()) {
             return;
         }
 
@@ -1331,13 +1336,13 @@ namespace {
             {
                 .switch_off_retracted = true,
                 .show_wait_dialog = false,
-                .stop_requested = [] {
+                .stop_requested = [&skip_guard] {
                     // Every nozzle of the set off at once, the one in work too: its heat-up wait ends and it is not rammed cold
                     if (retract_blocked_by_fault()) {
                         thermalManager.disable_hotend();
                         return true;
                     }
-                    return false;
+                    return skip_guard.is_skip_requested();
                 },
             });
     }

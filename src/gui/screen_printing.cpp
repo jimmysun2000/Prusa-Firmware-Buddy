@@ -25,6 +25,7 @@
 #include <option/has_tool_crash_recovery.h>
 #include <option/has_tool_mapping.h>
 #include <option/xl_enclosure_support.h>
+#include <option/has_auto_retract.h>
 #include <bsod/bsod.h>
 #include <utils/string_builder.hpp>
 #include <gui/event/knob_event.hpp>
@@ -86,6 +87,15 @@ static bool is_skippable_after_print([[maybe_unused]] printing_state_t state) {
         && (print_state == State::Finished || print_state == State::Exit)
         // Leaves the screen as it was while the bed cool-down cannot run
         && config_store().xl_enclosure_bed_heating.get();
+#else
+    return false;
+#endif
+}
+
+/// \returns whether a skippable operation runs while the print is being stopped (the retract of the used tools)
+static bool is_skippable_while_stopping([[maybe_unused]] printing_state_t state) {
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+    return state == printing_state_t::SKIPPABLE_OPERATION && marlin_vars().print_state == State::Aborting_UnloadFilament;
 #else
     return false;
 #endif
@@ -178,6 +188,11 @@ void screen_printing_data_t::stopAction() {
         if (is_skippable_after_print(GetState())) {
             // Nothing to abort after the print, stop the operation instead
             skip_after_print();
+            return;
+        }
+        if (is_skippable_while_stopping(GetState())) {
+            // The print is already being stopped
+            skippable_gcode().request_skip();
             return;
         }
         [[fallthrough]];
@@ -832,7 +847,13 @@ void screen_printing_data_t::set_pause_icon_and_label() {
         header.SetText(_("FINISHED"));
         break;
     case printing_state_t::SKIPPABLE_OPERATION:
-        header.SetText(is_skippable_after_print(GetState()) ? _("FINISHED") : _(caption));
+        if (is_skippable_after_print(GetState())) {
+            header.SetText(_("FINISHED"));
+        } else if (is_skippable_while_stopping(GetState())) {
+            header.SetText(_("ABORTING ..."));
+        } else {
+            header.SetText(_(caption));
+        }
         break;
     default: // else printing
         header.SetText(_(caption));
@@ -845,8 +866,8 @@ void screen_printing_data_t::set_tune_icon_and_label() {
 
     switch (GetState()) {
     case printing_state_t::SKIPPABLE_OPERATION:
-        if (is_skippable_after_print(GetState())) {
-            // Nothing to tune after the print
+        if (is_skippable_after_print(GetState()) || is_skippable_while_stopping(GetState())) {
+            // Nothing to tune after the print or while it is being stopped
             DisableButton(BtnSocket::Left);
             break;
         }

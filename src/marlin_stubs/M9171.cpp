@@ -15,7 +15,7 @@
  * handled while several nozzles are hot. At most once, after a stop that
  * asked for it and that the firmware's rule allows, it lowers the bed, homes
  * X and Y over the print, parks the tool on the head and retracts the other
- * tools the print used.
+ * tools the print used. Skip on the print screen ends it early.
  *
  * It heats no nozzle while a fan, temperature or MCU check has failed or a
  * warning is shown; such a fault during it switches every nozzle off and
