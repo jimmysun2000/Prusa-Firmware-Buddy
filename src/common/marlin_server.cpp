@@ -1080,11 +1080,12 @@ static void save_tracked_retracted_distances() {
 namespace {
 
     /// \returns the tools that hold the filaments the print's G-code uses, through the current tool mapping and spool joins.
-    /// Empty while the G-code info is not loaded and for G-code without filament usage data.
+    /// Empty while the G-code info is not loaded, for G-code without filament usage data and for a print streamed by a host,
+    /// whose G-code is not scanned; the info loaded then belongs to an earlier file print.
     buddy::AutoRetract::ToolSet tools_used_by_print() {
         buddy::AutoRetract::ToolSet tools;
         auto &gcode_info = GCodeInfo::getInstance();
-        if (gcode_info.is_loaded()) {
+        if (!server.print_is_serial && gcode_info.is_loaded()) {
             gcode_info.for_each_used_extruder([&]([[maybe_unused]] GcodeToolIndex, VirtualToolIndex virtual_tool, const GCodeInfo::ExtruderInfo &) {
                 tools.set(virtual_tool.to_physical().to_raw());
             });
