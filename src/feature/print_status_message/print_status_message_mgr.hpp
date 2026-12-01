@@ -41,6 +41,19 @@ public:
     /// Clears a temporary message that has already timed out
     void clear_timed_out_temporary();
 
+    /// Sets the background message, shown while there is no temporary message and no guard has one.
+    /// Replaces the previous background message. Until clear_background(), it keeps a single history entry, updated in place.
+    /// To be called only from the marlin thread.
+    void set_background(const Message &msg);
+
+    template <Message::Type type>
+    void set_background(const Message::TypeRecordOf<type>::Data &data) {
+        set_background(Message::make<type>(data));
+    }
+
+    /// Removes the background message; its history entry stays
+    void clear_background();
+
     /// Walks the history from the oldest item to the newest, calling \param callback for each item
     /// Stops iteration if the callback returns false.
     /// Locks the status message mutex -> be fast!
@@ -66,6 +79,8 @@ private:
         uint32_t end_time_ms;
     };
     TemporaryMessage temporary_message_;
+
+    Record background_message_;
 };
 
 PrintStatusMessageManager &print_status_message();

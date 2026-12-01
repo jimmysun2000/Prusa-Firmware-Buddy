@@ -2,6 +2,8 @@
 
 #include <timing.h>
 
+#include <algorithm>
+
 PrintStatusMessageManager print_status_message_instance;
 
 PrintStatusMessageManager &print_status_message() {
@@ -25,7 +27,7 @@ PrintStatusMessageManager::Record PrintStatusMessageManager::current_message() c
         guard = guard->parent_guard_;
     }
 
-    return {};
+    return background_message_;
 }
 
 void PrintStatusMessageManager::show_temporary(const Message &msg, uint32_t duration_ms) {
@@ -50,6 +52,26 @@ void PrintStatusMessageManager::clear_timed_out_temporary() {
 void PrintStatusMessageManager::clear_temporary() {
     std::scoped_lock guard(mutex_);
     temporary_message_ = {};
+}
+
+void PrintStatusMessageManager::set_background(const Message &msg) {
+    std::scoped_lock guard(mutex_);
+    if (!background_message_) {
+        background_message_.id = id_counter_++;
+    }
+    background_message_.message = msg;
+
+    // Other messages may have been added since; the entry stays where it is
+    if (const auto entry = std::ranges::find(history_, background_message_.id, &Record::id); entry != history_.end()) {
+        *entry = background_message_;
+    } else {
+        add_history_item_nolock(background_message_);
+    }
+}
+
+void PrintStatusMessageManager::clear_background() {
+    std::scoped_lock guard(mutex_);
+    background_message_ = {};
 }
 
 void PrintStatusMessageManager::walk_history(const stdext::inplace_function<bool(const Record &)> &callback) const {
