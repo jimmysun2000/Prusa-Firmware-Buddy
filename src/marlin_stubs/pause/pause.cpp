@@ -161,6 +161,9 @@ int32_t stepper_e_steps() {
     return stepper.position(E_AXIS_N(active_extruder));
 }
 
+/// Hot retry temperature for an unknown filament, the one a load preheats to for an unknown previous filament
+constexpr int16_t unknown_filament_nozzle_temperature = 250;
+
 /// \p speed [0.1 mm/s] limited to the range of the Purge Speed setting
 uint8_t clamped_purge_speed(uint8_t speed) {
     return std::clamp(speed, config_store_ns::purge_speed_min, config_store_ns::purge_speed_max);
@@ -1572,12 +1575,28 @@ void Pause::ram_sequence_process([[maybe_unused]] Response response) {
     if (auto_retract().can_cold_unload(settings.physical_tool())) {
         // The filament is already retracted from the nozzle -> no ramming needed, we don't even need to heat up the nozzle
         ram_retracted_distance = auto_retract().retracted_distance(settings.physical_tool()).value(); // We are sure value is not std::nullopt because of can_cold_unload()
+    #if PRINTER_IS_PRUSA_XL()
+        last_unload_cold = true;
+    #endif
         set(LoadState::unload);
         return;
     }
 #endif
 
+#if PRINTER_IS_PRUSA_XL()
+    // Raised again on every attempt, whatever the target was set to meanwhile
+    if (hot_retry_temperature.has_value()) {
+        Hotend &hotend = Hotend::for_tool(settings.physical_tool());
+        if (hotend.nozzle_target_temp() < *hot_retry_temperature) {
+            hotend.set_nozzle_target_temp(*hot_retry_temperature);
+        }
+    }
+#endif
+
     if (ram_filament()) {
+#if PRINTER_IS_PRUSA_XL()
+        hot_retry_temperature.reset();
+#endif
         set(LoadState::unload);
     }
 }
@@ -1749,7 +1768,12 @@ void Pause::manual_unload_process([[maybe_unused]] Response entry_response) {
         const bool has_filament = FSensors_instance().has_filament_surely(LogicalFilamentSensor::extruder)
             || (!FSensors_instance().sensor(LogicalFilamentSensor::extruder) && FSensors_instance().has_filament_surely(LogicalFilamentSensor::side));
         const bool can_continue = !has_filament;
-        const PhasesLoadUnload phase = can_continue ? PhasesLoadUnload::ManualUnload_continuable : PhasesLoadUnload::ManualUnload_uncontinuable;
+        PhasesLoadUnload phase = can_continue ? PhasesLoadUnload::ManualUnload_continuable : PhasesLoadUnload::ManualUnload_uncontinuable;
+#if PRINTER_IS_PRUSA_XL()
+        if (last_unload_cold) {
+            phase = can_continue ? PhasesLoadUnload::ManualUnloadCold_continuable : PhasesLoadUnload::ManualUnloadCold_uncontinuable;
+        }
+#endif
         setPhase(phase);
 
         const Response response = getResponse();
@@ -1774,9 +1798,30 @@ void Pause::manual_unload_process([[maybe_unused]] Response entry_response) {
 #if HAS_INDX()
             pick_tool_and_resume();
 #endif
+#if PRINTER_IS_PRUSA_XL()
+            if (last_unload_cold) {
+                // The same pull again, without heating
+                set(LoadState::unload);
+                return;
+            }
+#endif
             set(LoadState::ram_sequence);
             return;
         }
+
+#if PRINTER_IS_PRUSA_XL()
+        if (response == Response::Heatup && last_unload_cold) {
+            enable_e_steppers();
+            last_unload_cold = false;
+            // The unload keeps the filament as the previous one, so its temperature is still known
+            const FilamentType filament = FilamentType::for_tool_heuristic(settings.virtual_tool());
+            const int16_t temperature = filament ? filament.parameters().nozzle_temperature : unknown_filament_nozzle_temperature;
+            // Within the wait tolerance of the target, the nozzle is still above the extrusion minimum
+            hot_retry_temperature = std::max(temperature, static_cast<int16_t>(EXTRUDE_MINTEMP + heating_phase_min_hotend_diff));
+            set(LoadState::ram_sequence);
+            return;
+        }
+#endif
         idle(true);
     }
 }
@@ -1861,6 +1906,9 @@ bool Pause::invoke_loop() {
     first_purge_done = false;
     deferred_nozzle_temperature.reset();
 #if PRINTER_IS_PRUSA_XL()
+    last_unload_cold = false;
+    hot_retry_temperature.reset();
+
     // A speed dialled on the purge screen lasts until this load is over
     purge_speed::in_use = clamped_purge_speed(config_store().purge_speed.get());
 #endif
@@ -2180,6 +2228,14 @@ bool Pause::ram_filament() {
     if (!ensureSafeTemperatureNotifyProgress()) {
         return false;
     }
+
+#if PRINTER_IS_PRUSA_XL()
+    // A target lowered during the wait does not let the hot retry ram colder; it is raised and waited for again
+    if (hot_retry_temperature.has_value() && Hotend::for_tool(settings.physical_tool()).nozzle_target_temp() < *hot_retry_temperature) {
+        return false;
+    }
+    last_unload_cold = false;
+#endif
 
     setPhase(is_unstoppable() ? PhasesLoadUnload::Ramming_unstoppable : PhasesLoadUnload::Ramming_stoppable);
 

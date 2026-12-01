@@ -20,6 +20,11 @@ constinit const EnumArray<PhasesLoadUnload, PhaseResponses, CountPhases<PhasesLo
         { PhasesLoadUnload::FilamentNotInFS, { Response::Help } },
         { PhasesLoadUnload::ManualUnload_continuable, { Response::Continue, Response::Retry } },
         { PhasesLoadUnload::ManualUnload_uncontinuable, { Response::Help, Response::Retry } },
+#if PRINTER_IS_PRUSA_XL()
+        // Retry pulls again without heating, Heatup heats and rams first
+        { PhasesLoadUnload::ManualUnloadCold_continuable, { Response::Continue, Response::Retry, Response::Heatup } },
+        { PhasesLoadUnload::ManualUnloadCold_uncontinuable, { Response::Help, Response::Retry, Response::Heatup } },
+#endif
         { PhasesLoadUnload::UserPush_stoppable, { Response::Continue, Response::Stop } },
         { PhasesLoadUnload::UserPush_unstoppable, { Response::Continue } },
         { PhasesLoadUnload::MakeSureInserted_stoppable, { Response::Stop, Response::Help } },

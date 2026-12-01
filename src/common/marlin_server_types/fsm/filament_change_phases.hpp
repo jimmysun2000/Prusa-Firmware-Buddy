@@ -28,6 +28,11 @@ enum class PhasesLoadUnload : PhaseUnderlyingType {
     FilamentNotInFS,
     ManualUnload_continuable,
     ManualUnload_uncontinuable,
+#if PRINTER_IS_PRUSA_XL()
+    /// Manual unload after a pull without heating, also offering a cold and a hot retry
+    ManualUnloadCold_continuable,
+    ManualUnloadCold_uncontinuable,
+#endif
     UserPush_stoppable,
     UserPush_unstoppable,
     MakeSureInserted_stoppable,

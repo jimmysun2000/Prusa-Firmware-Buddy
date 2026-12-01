@@ -41,6 +41,9 @@ static constexpr const char *txt_manual_unload = N_("Manually remove the filamen
 #else
 static constexpr const char *txt_manual_unload = N_("Please open idler and remove filament manually");
 #endif
+#if PRINTER_IS_PRUSA_XL()
+static constexpr const char *txt_manual_unload_cold = N_("Cold unload failed. RETRY: pull again cold. HEATUP: heat and unload. Or remove it by hand.");
+#endif
 static constexpr const char *txt_push_fil = N_("Push the filament into the extruder and then, while still pushing, press CONTINUE.");
 static constexpr const char *txt_make_sure_inserted = N_("Make sure the filament is inserted through the sensor.");
 static constexpr const char *txt_inserting = N_("Inserting");
@@ -550,6 +553,10 @@ using Frames = FrameDefinitionList<ScreenFilamentChange::FrameStorage,
     FrameDefinition<Phase::FilamentNotInFS, WithBeepAlertSound<FrameProgress>, txt_filament_not_in_fs>,
     FrameDefinition<Phase::ManualUnload_continuable, FrameProgress, txt_manual_unload>,
     FrameDefinition<Phase::ManualUnload_uncontinuable, FrameProgress, txt_manual_unload>,
+#if PRINTER_IS_PRUSA_XL()
+    FrameDefinition<Phase::ManualUnloadCold_continuable, FrameProgress, txt_manual_unload_cold>,
+    FrameDefinition<Phase::ManualUnloadCold_uncontinuable, FrameProgress, txt_manual_unload_cold>,
+#endif
     FrameDefinition<Phase::UserPush_stoppable, WithBeepAlertSound<FrameProgress>, txt_push_fil>,
     FrameDefinition<Phase::UserPush_unstoppable, WithBeepAlertSound<FrameProgress>, txt_push_fil>,
     FrameDefinition<Phase::MakeSureInserted_stoppable, WithBeepAlertSound<FrameProgress>, txt_make_sure_inserted>,

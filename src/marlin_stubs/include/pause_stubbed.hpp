@@ -170,6 +170,12 @@ class Pause : public PausePrivatePhase {
     /// it tells how much of the move a quick stop left over
     int32_t e_move_start_steps = 0;
     float e_move_length = 0;
+
+    /// Whether the latest unload pulled the filament out without ramming it
+    bool last_unload_cold = false;
+
+    /// Nozzle temperature the hot retry of a failed cold unload rams at; empty = no hot retry pending
+    std::optional<int16_t> hot_retry_temperature;
 #endif
 
 #if HAS_NOZZLE_CLEANER()

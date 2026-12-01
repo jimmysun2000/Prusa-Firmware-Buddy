@@ -84,6 +84,8 @@ namespace {
             case PhasesLoadUnload::FilamentNotInFS:
             case PhasesLoadUnload::ManualUnload_continuable:
             case PhasesLoadUnload::ManualUnload_uncontinuable:
+            case PhasesLoadUnload::ManualUnloadCold_continuable:
+            case PhasesLoadUnload::ManualUnloadCold_uncontinuable:
             case PhasesLoadUnload::UserPush_stoppable:
             case PhasesLoadUnload::UserPush_unstoppable:
             case PhasesLoadUnload::MakeSureInserted_stoppable:
