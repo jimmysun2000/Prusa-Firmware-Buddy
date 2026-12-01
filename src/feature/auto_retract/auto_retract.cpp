@@ -27,6 +27,11 @@
     #include <module/prusa/toolchanger.h>
     #include <module/tool_change.h>
 #endif
+#if PRINTER_IS_PRUSA_XL()
+    #include <module/stepper.h>
+    #include <feature/filament_tracker/filament_tracker.hpp>
+    #include <power_panic.hpp>
+#endif
 
 LOG_COMPONENT_REF(MarlinServer);
 
@@ -43,6 +48,11 @@ namespace {
 /// @returns whether a stop has dropped moves since @p throw_count_before was taken, even one already over
 bool stopped_since(uint32_t throw_count_before) {
     return gcode_exceptions().is_unwinding() || gcode_exceptions().throw_count() != throw_count_before;
+}
+
+/// Extruder position [steps] as far as the steppers really got; a stop leaves it where the extruder stopped
+int32_t extruder_steps() {
+    return stepper.position(E_AXIS_N(active_extruder));
 }
 
 } // namespace
@@ -164,6 +174,15 @@ void AutoRetract::maybe_retract_from_nozzle(const RetractFromNozzleParams &param
 
     const auto &sequence = standard_ramming_sequence(StandardRammingSequence::auto_retract, virtual_tool);
     [[maybe_unused]] bool ramming_completed = false;
+
+#if PRINTER_IS_PRUSA_XL()
+    // A deretract within the ramming would reset the extruder position
+    const bool position_kept = !will_deretract(physical_tool);
+    const int32_t start_steps = extruder_steps();
+    int32_t furthest_steps = start_steps;
+    // The ramming first puts back what the tracker holds as retracted, so the filament fills the nozzle there
+    const float filled_mm = filament_tracker().get_retracted_distance(physical_tool).value_or(0);
+#endif
     {
         // No estall detection during the ramming; we may do so too fast sometimes
         // to the point where the motor skips, but we don't care, as it doesn't
@@ -180,6 +199,11 @@ void AutoRetract::maybe_retract_from_nozzle(const RetractFromNozzleParams &param
             params.progress_callback
         };
 
+#if PRINTER_IS_PRUSA_XL()
+        Subscriber position_tracker(marlin_server::idle_publisher, [&furthest_steps] {
+            furthest_steps = std::max(furthest_steps, extruder_steps());
+        });
+#endif
         Subscriber subscriber(marlin_server::idle_publisher, [&] {
             const float progress_0_100 = std::min((ticks_ms() - progress_data.start_time) * progress_data.progress_coef, 100.0f);
             psm_guard.update<PrintStatusMessage::Type::auto_retracting>({ progress_0_100 });
@@ -193,7 +217,17 @@ void AutoRetract::maybe_retract_from_nozzle(const RetractFromNozzleParams &param
 #if PRINTER_IS_PRUSA_XL()
     // A stop drops the remaining moves, or all of them when it comes during the heat-up
     if (!ramming_completed || stopped_since(throw_count_before)) {
-        set_retracted_distance(physical_tool, std::nullopt);
+        const int32_t end_steps = extruder_steps();
+        std::optional<float> distance;
+        if (position_kept && end_steps != start_steps && !power_panic::ac_fault_triggered) {
+            // Counted as the sequence counts it: back from the furthest point the filament got to,
+            // which pushed out of the nozzle what went past where the filament filled it
+            const float mm_per_step = planner.mm_per_step[E_AXIS_N(active_extruder)];
+            const float furthest_mm = (std::max(furthest_steps, end_steps) - start_steps) * mm_per_step;
+            const float end_mm = (end_steps - start_steps) * mm_per_step;
+            distance = std::max(filled_mm, furthest_mm) - end_mm;
+        }
+        set_retracted_distance(physical_tool, distance);
         return;
     }
 #endif
