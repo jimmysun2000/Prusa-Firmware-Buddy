@@ -16,6 +16,11 @@
 #include <bsod/bsod.h>
 #include <utils/byte_utils.hpp>
 #include <feature/compatibility_checks/filament_compatibility.hpp>
+#include <printers.h>
+#include <option/has_auto_retract.h>
+#if PRINTER_IS_PRUSA_XL() && HAS_AUTO_RETRACT()
+    #include <feature/auto_retract/auto_retract.hpp>
+#endif
 
 namespace multi_filament_change {
 
@@ -168,6 +173,13 @@ void Config::execute() const {
         if (item.action == Action::keep) {
             continue;
         }
+
+    #if PRINTER_IS_PRUSA_XL() && HAS_AUTO_RETRACT()
+        // The unload repeats this test: it pulls a retracted filament out cold and preheats any other
+        if (item.action == Action::unload && buddy::auto_retract().can_cold_unload(tool.to_physical())) {
+            continue;
+        }
+    #endif
 
         const uint16_t temperature = max(FilamentType { item.new_filament }.parameters().nozzle_temperature, old_filaments[tool].parameters().nozzle_temperature);
         thermalManager.setTargetHotend(temperature, tool.to_physical());
