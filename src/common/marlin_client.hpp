@@ -114,6 +114,11 @@ bool is_print_exited();
 
 void print_abort();
 
+/// Stops the print as print_abort() does. On the Prusa XL the stop also retracts every tool the print used, when the
+/// server's rule allows it (see marlin_server::print_abort_retracting_tools()); elsewhere it is print_abort().
+/// Only for the stops chosen for it; every other stop calls print_abort().
+void print_abort_retracting_tools();
+
 void print_exit(); // close fsm
 
 void print_pause();

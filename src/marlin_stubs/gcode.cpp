@@ -410,6 +410,9 @@ bool GcodeSuite::process_parsed_command_custom(bool no_ok) {
         case 9170:
             PrusaGcodeSuite::M9170();
             break;
+        case 9171:
+            PrusaGcodeSuite::M9171();
+            break;
 #endif
 
         case 9200:

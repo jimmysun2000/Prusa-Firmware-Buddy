@@ -121,6 +121,21 @@ void set_command(uint32_t command);
 //
 void print_abort();
 
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+/// Stops the print as print_abort() does, and asks for the retract of every tool the print's G-code uses: once the tool
+/// on the head had its retract in place, the stop lowers the bed, homes X and Y over the print, parks that tool and
+/// retracts the other tools, if buddy::stop_retract::may_retract_tools() allows it when that point is reached. That
+/// retract runs in M9171 (see run_tools_retract_handover()). Only the stops chosen for it call this; every other stop
+/// calls print_abort(), which never runs the retract. A plain stop of the same print wins over this one, whichever
+/// comes first, as long as the retract has not started (see buddy::stop_retract::combine_stops()). Marlin thread only.
+void print_abort_retracting_tools();
+
+/// Runs, once, the retract after a stop that print_abort_retracting_tools() asked for and the rule approved, which the
+/// stopping print handed over. The print waits for it before it switches the motors off. Does nothing without such a
+/// pending hand-over, so M9171 typed by a host or found in a file does nothing. For M9171 only. Marlin thread only.
+void run_tools_retract_handover();
+#endif
+
 //
 void print_resume();
 

@@ -307,6 +307,14 @@ void print_abort() {
     _send_request_flag_to_server(RequestFlag::PrintAbort);
 }
 
+void print_abort_retracting_tools() {
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+    _send_request_flag_to_server(RequestFlag::PrintAbortRetractingTools);
+#else
+    print_abort();
+#endif
+}
+
 void print_exit() {
     _send_request_flag_to_server(RequestFlag::PrintExit);
 }

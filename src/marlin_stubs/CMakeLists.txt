@@ -150,5 +150,5 @@ if(HAS_CRASH_DETECTION)
 endif()
 
 if(PRINTER STREQUAL "XL")
-  target_sources(firmware PRIVATE M9170.cpp)
+  target_sources(firmware PRIVATE M9170.cpp M9171.cpp)
 endif()

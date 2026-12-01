@@ -7,6 +7,9 @@
 #include <warning_type.hpp>
 #include <option/has_selftest.h>
 #include <option/has_cancel_object.h>
+#include <option/has_auto_retract.h>
+#include <option/has_toolchanger.h>
+#include <printers.h>
 #include <selftest/selftest_data.hpp>
 #include <buddy/filename_defs.hpp>
 
@@ -79,6 +82,10 @@ enum class RequestFlag : uint8_t {
 #endif
 #if HAS_CANCEL_OBJECT()
     CancelCurrentObject,
+#endif
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+    /// See marlin_server::print_abort_retracting_tools()
+    PrintAbortRetractingTools,
 #endif
     _cnt
 };

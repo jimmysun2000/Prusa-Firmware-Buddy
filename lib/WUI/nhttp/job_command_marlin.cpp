@@ -116,7 +116,7 @@ namespace {
 bool JobCommand::stop() {
     const auto state = get_state();
     if (state == SimplePrintState::Printing || state == SimplePrintState::Paused || state == SimplePrintState::Attention) {
-        marlin_client::print_abort();
+        marlin_client::print_abort_retracting_tools();
         return true;
     } else {
         return false;

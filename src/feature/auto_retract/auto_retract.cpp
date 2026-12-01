@@ -311,6 +311,14 @@ bool AutoRetract::parked_tool_needs_retract(PhysicalToolIndex tool) const {
     return filament && !filament.parameters().is_flexible && !is_fully_retracted(tool);
 }
 
+AutoRetract::ToolSet AutoRetract::tools_needing_retract(ToolSet tools) const {
+    ToolSet result;
+    for (auto tool : PhysicalToolIndex::all()) {
+        result.set(tool.to_raw(), tools.test(tool.to_raw()) && parked_tool_needs_retract(tool));
+    }
+    return result;
+}
+
 void AutoRetract::retract_parked_tool(PhysicalToolIndex tool, const RetractFromNozzleParams &params) {
     if (!prusa_toolchanger.is_toolchanger_enabled()
         || !std::holds_alternative<NoTool>(PhysicalToolIndex::currently_selected())

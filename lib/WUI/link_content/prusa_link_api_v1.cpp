@@ -82,7 +82,7 @@ namespace {
         case DeviceState::Printing:
         case DeviceState::Paused:
         case DeviceState::Attention:
-            marlin_client::print_abort();
+            marlin_client::print_abort_retracting_tools();
             out.next = StatusPage(Status::NoContent, parser);
             return;
         default:

@@ -518,7 +518,7 @@ bool MarlinPrinter::job_control(JobControl control) {
         }
     case JobControl::Stop:
         if (state == DeviceState::Paused || state == DeviceState::Printing || state == DeviceState::Attention) {
-            marlin_client::print_abort();
+            marlin_client::print_abort_retracting_tools();
             return true;
         } else {
             return false;

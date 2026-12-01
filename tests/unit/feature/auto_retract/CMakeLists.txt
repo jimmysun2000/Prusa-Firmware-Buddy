@@ -1,0 +1,3 @@
+add_executable(stop_retract_rule_tests stop_retract_rule_tests.cpp)
+target_include_directories(stop_retract_rule_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_catch_test(stop_retract_rule_tests)

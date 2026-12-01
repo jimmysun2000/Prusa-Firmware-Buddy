@@ -235,6 +235,10 @@
 #if HAS_AUTO_RETRACT()
     #include <feature/auto_retract/auto_retract.hpp>
 #endif
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+    #include <feature/auto_retract/stop_retract_rule.hpp>
+    #include <feature/gcode_exception/gcode_exception.hpp>
+#endif
 
 #include <option/has_filament_tracker.h>
 #if HAS_FILAMENT_TRACKER()
@@ -367,6 +371,43 @@ namespace {
         /// Whether file open was reported on the serial line.
         /// We cannot do this directly when calling media_prefecth start, we need to wait till we have file size estimate
         bool file_open_reported : 1 = false;
+
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+        /// The print is pausing or paused at a request (the screen, PrusaLink, Connect, the print's G-code), not
+        /// because of a fault
+        bool paused_without_fault : 1 = false;
+
+        /// What a stop that asked for the retract of every used tool found when it took effect
+        struct StopRetractRequest {
+            buddy::stop_retract::Entry entry;
+            bool warning_shown;
+            bool check_failed;
+            bool filament_dialog_open;
+        };
+
+        /// Set when a stop that asked for the retract of every used tool took effect
+        std::optional<StopRetractRequest> stop_retract_request;
+
+        /// A retract of several parked tools that pre_finalize_print() hands over to M9171
+        enum class ToolsRetract : uint8_t {
+            none,
+            /// The retract of the other used tools after a stop, approved by buddy::stop_retract::may_retract_tools()
+            stop,
+        };
+
+        /// What was handed over to M9171; stays set for the rest of the print
+        ToolsRetract tools_retract = ToolsRetract::none;
+
+        /// The hand-over waits for M9171, which takes it exactly once
+        bool tools_retract_pending = false;
+
+        /// M9171 runs the hand-over
+        bool tools_retract_running = false;
+
+        /// The tools the retract after a stop retracts and the Z the bed is lowered to, decided before anything moved
+        buddy::AutoRetract::ToolSet stop_retract_tools;
+        float stop_retract_target_z = 0;
+#endif
     };
 
     PrintState print_state;
@@ -1079,6 +1120,33 @@ static void save_tracked_retracted_distances() {
 #if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
 namespace {
 
+    /// \returns whether a fan, temperature or MCU check of the server has failed
+    bool any_check_failed() {
+        bool failed = printFanErrorChecker.isFailed() || hotendErrorChecker.isFailed() || mcuMaxTempErrorChecker.isFailed();
+        for (auto tool : PhysicalToolIndex::all()) {
+            failed |= hotendFanErrorChecker[tool].isFailed();
+    #if HAS_TEMP_HEATBREAK
+            failed |= heatBreakThermistorErrorChecker[tool].isFailed();
+    #endif
+    #if HAS_DWARF()
+            failed |= dwarfMaxTempErrorChecker[tool].isFailed();
+    #endif
+        }
+    #if HAS_REMOTE_BED()
+        failed |= modbedMaxTempErrorChecker.isFailed();
+    #endif
+    #if XL_ENCLOSURE_SUPPORT()
+        failed |= enclosure_fan_checker.isFailed();
+    #endif
+        return failed;
+    }
+
+    /// \returns whether a fault forbids heating nozzles to retract parked tools: a failed fan, temperature or MCU check,
+    /// or a warning shown. The checks latch, so a fault that is already there switches no nozzle off again.
+    bool retract_blocked_by_fault() {
+        return any_check_failed() || fsm_states[ClientFSM::Warning].has_value();
+    }
+
     /// \returns the tools that hold the filaments the print's G-code uses, through the current tool mapping and spool joins.
     /// Empty while the G-code info is not loaded, for G-code without filament usage data and for a print streamed by a host,
     /// whose G-code is not scanned; the info loaded then belongs to an earlier file print.
@@ -1123,13 +1191,182 @@ namespace {
         }
     }
 
+    /// \returns whether a filament change or load/unload dialog is open
+    bool filament_dialog_open() {
+        return fsm_states[ClientFSM::Load_unload].has_value() || fsm_states[ClientFSM::Preheat].has_value();
+    }
+
+    /// \returns the parked tools that the retract after a stop would retract: those the print's G-code uses, but not
+    /// the tool on the head
+    buddy::AutoRetract::ToolSet other_used_tools_needing_retract() {
+        auto tools = tools_used_by_print();
+        if (const auto head_tool = PhysicalToolIndex::currently_selected_opt()) {
+            tools.reset(head_tool->to_raw());
+        }
+        return buddy::auto_retract().tools_needing_retract(tools);
+    }
+
+    /// \returns what the print is doing, as buddy::stop_retract::may_retract_tools() tells it apart
+    buddy::stop_retract::Entry stop_retract_entry() {
+        using Entry = buddy::stop_retract::Entry;
+        switch (server.print_state) {
+        case State::Printing:
+            return Entry::printing;
+        case State::Finishing_WaitIdle:
+            return Entry::finishing;
+        case State::Paused:
+            return print_state.paused_without_fault ? Entry::paused : Entry::other;
+        default:
+            return Entry::other;
+        }
+    }
+
+    /// \returns the conditions of buddy::stop_retract::may_retract_tools() as they are now, for a stop that asked for the
+    /// retract of \p other_tools, took effect in \p entry and lowers the bed to \p target_z
+    buddy::stop_retract::Conditions stop_retract_conditions(buddy::stop_retract::Entry entry, bool crash_at_stop, float target_z, buddy::AutoRetract::ToolSet other_tools) {
+        return {
+            .requested = true,
+            .entry = entry,
+            .file_print = !server.print_is_serial,
+            .crash_at_stop = crash_at_stop,
+            .warning_shown = fsm_states[ClientFSM::Warning].has_value(),
+            .check_failed = any_check_failed(),
+            .filament_dialog_open = filament_dialog_open(),
+            .z_homed = axes_home_level.is_homed(Z_AXIS, AxisHomeLevel::imprecise),
+            .clearance = target_z - planner.max_printed_z,
+            .toolchanger_enabled = prusa_toolchanger.is_toolchanger_enabled(),
+            .auto_retract_enabled = config_store().auto_retract_enabled.get(),
+            .dry_run = DEBUGGING(DRYRUN),
+            .other_tool_needs_retract = other_tools.any(),
+        };
+    }
+
+    /// Enqueues M9171 to run \p what, so that the checks and requests of the server's loop keep running during it.
+    /// \returns whether it was enqueued
+    bool hand_over_tools_retract(PrintState::ToolsRetract what) {
+        if (!enqueue_gcode_try("M9171")) {
+            log_warning(MarlinServer, "Retract of the parked tools not handed over, the queue is full");
+            return false;
+        }
+        print_state.tools_retract = what;
+        print_state.tools_retract_pending = true;
+        return true;
+    }
+
+    /// After a stop that asked for it and once the tool on the head had its retract in place: if
+    /// buddy::stop_retract::may_retract_tools() allows it, hands the retract of the other used tools over to M9171.
+    /// Decides before anything moves. \returns whether it was handed over
+    bool hand_over_stop_retract() {
+        if (!print_state.stop_retract_request.has_value()) {
+            return false;
+        }
+        const auto request = *print_state.stop_retract_request;
+        print_state.stop_retract_request.reset();
+
+        const auto other_tools = other_used_tools_needing_retract();
+        const float target_z = buddy::stop_retract::target_z(current_position.z, planner.max_printed_z, Z_MAX_POS);
+        auto conditions = stop_retract_conditions(request.entry, server.aborting_did_crash_trigger, target_z, other_tools);
+        conditions.warning_shown |= request.warning_shown;
+        conditions.check_failed |= request.check_failed;
+        conditions.filament_dialog_open |= request.filament_dialog_open;
+        if (!buddy::stop_retract::may_retract_tools(conditions)) {
+            log_info(MarlinServer, "Stop: the other tools are not retracted");
+            return false;
+        }
+
+        print_state.stop_retract_tools = other_tools;
+        print_state.stop_retract_target_z = target_z;
+        return hand_over_tools_retract(PrintState::ToolsRetract::stop);
+    }
+
+    /// For a plain stop, which wins over a retracting one (buddy::stop_retract::combine_stops()): withdraws the request of
+    /// a retracting stop and a retract after a stop that M9171 has not yet taken. One that runs is not interrupted.
+    void withdraw_stop_retract() {
+        if (print_state.stop_retract_request.has_value()) {
+            log_info(MarlinServer, "Stop: a plain stop withdraws the retract of the other tools");
+            print_state.stop_retract_request.reset();
+        }
+        if (print_state.tools_retract == PrintState::ToolsRetract::stop && print_state.tools_retract_pending) {
+            log_info(MarlinServer, "Stop: a plain stop withdraws the retract of the other tools");
+            print_state.tools_retract_pending = false;
+        }
+    }
+
+    /// The retract after a stop, as hand_over_stop_retract() decided it: lowers the bed, homes X and Y, parks the tool
+    /// on the head and retracts the other used tools, each nozzle switched off after its retract. Gives up where it is
+    /// when a step fails or the moves are dropped. A fault (retract_blocked_by_fault()) at any moment ends it with every
+    /// nozzle off. Every nozzle ends switched off; the bed is not touched.
+    void run_stop_retract() {
+        log_info(MarlinServer, "Stop: retracting the other tools");
+
+        ScopeGuard nozzles_off = [] {
+            thermalManager.disable_hotend();
+        };
+
+        // A fault during the in-place retract was latched without the checks running
+        if (retract_blocked_by_fault()) {
+            return;
+        }
+
+        // X and Y are not homed after the stop: nothing moves in X or Y before the bed is lowered, and it is never raised
+        if (!mapi::park({ .z = std::max(current_position.z, print_state.stop_retract_target_z) }) || gcode_exceptions().is_unwinding()) {
+            return;
+        }
+
+        // The other nozzles are heated only after the homing and the parking worked. A failed refinement fails at once:
+        // no question that waits for someone who may not be there, no Ignore that goes on from an unconfirmed origin.
+        if (!GcodeSuite::G28_no_parser(true, true, false, { .only_if_needed = true, .z_raise = 0, .precise = true, .fail_unrefined = true })) {
+            return;
+        }
+        if (!std::holds_alternative<NoTool>(PhysicalToolIndex::currently_selected())
+            && !tool_change(NoTool {}, tool_return_t::no_return, tool_change_lift_t::no_lift, false)) {
+            return;
+        }
+        if (!std::holds_alternative<NoTool>(PhysicalToolIndex::currently_selected()) || planner.draining() || gcode_exceptions().is_unwinding()
+            || retract_blocked_by_fault()) {
+            return;
+        }
+
+        buddy::auto_retract().retract_parked_tools(print_state.stop_retract_tools,
+            {
+                .switch_off_retracted = true,
+                .show_wait_dialog = false,
+                .stop_requested = [] {
+                    // Every nozzle of the set off at once, the one in work too: its heat-up wait ends and it is not rammed cold
+                    if (retract_blocked_by_fault()) {
+                        thermalManager.disable_hotend();
+                        return true;
+                    }
+                    return false;
+                },
+            });
+    }
+
+    /// Called by pre_finalize_print() once a G-code no longer runs after a hand-over to M9171: it has run or was
+    /// dropped. Withdraws a hand-over M9171 did not take, so that a later M9171 does nothing.
+    /// \returns whether pre_finalize_print() goes on
+    bool tools_retract_handover_ended() {
+        if (print_state.tools_retract_running) {
+            return false;
+        }
+        if (std::exchange(print_state.tools_retract_pending, false)) {
+            log_warning(MarlinServer, "M9171 did not run, the retract of the parked tools is withdrawn");
+        }
+        return true;
+    }
+
 } // namespace
 #endif
 
-/// Function that is called just before finalize_print, before the steppers are possibly disabled
-/// \retval true the function did its job and we can continue with the state machine
-/// \retval false the function is not ready yet, we need to call it later again (loop in the same state)
-static bool pre_finalize_print([[maybe_unused]] bool finished) {
+/// Retracts or unloads the filament before the print is finalized
+/// \retval false handed over to a G-code; to be called again once no G-code runs
+static bool retract_filament_before_finalize([[maybe_unused]] bool finished) {
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+    if (print_state.tools_retract != PrintState::ToolsRetract::none) {
+        return tools_retract_handover_ended();
+    }
+#endif
+
 #if HAS_ANFC()
     buddy::openprinttag::filament_usage_tracker().flush({
         .tools = AllTools {},
@@ -1162,9 +1399,25 @@ static bool pre_finalize_print([[maybe_unused]] bool finished) {
         }
     #endif
         buddy::auto_retract().maybe_retract_from_nozzle();
+    #if HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+        if (!finished && hand_over_stop_retract()) {
+            return false;
+        }
+    #endif
     } else
 #endif
     {
+    }
+
+    return true;
+}
+
+/// Function that is called just before finalize_print, before the steppers are possibly disabled
+/// \retval true the function did its job and we can continue with the state machine
+/// \retval false the function is not ready yet, we need to call it later again (loop in the same state)
+static bool pre_finalize_print(bool finished) {
+    if (!retract_filament_before_finalize(finished)) {
+        return false;
     }
 
 #if HAS_NOZZLE_CLEANER()
@@ -1336,6 +1589,9 @@ static void check_crash() {
         // Set again to prevent race when ISR happens during this function
         crash_s.needs_stack_unwind = false;
         server.print_state = State::CrashRecovery_Begin;
+    #if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+        print_state.paused_without_fault = false;
+    #endif
         return;
     }
 }
@@ -1738,7 +1994,8 @@ void serial_print_finalize(void) {
 }
 #endif
 
-void print_abort(void) {
+/// Moves the print into the abort; does nothing in the states that cannot be aborted
+static void begin_abort() {
 
     switch (server.print_state) {
 
@@ -1775,6 +2032,42 @@ void print_abort(void) {
     }
 }
 
+void print_abort(void) {
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+    // A plain stop wins over a retracting one that came first, unless its retract already runs
+    withdraw_stop_retract();
+#endif
+    begin_abort();
+}
+
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+void print_abort_retracting_tools() {
+    const State state_before = server.print_state;
+    const PrintState::StopRetractRequest request {
+        .entry = stop_retract_entry(),
+        .warning_shown = fsm_states[ClientFSM::Warning].has_value(),
+        .check_failed = any_check_failed(),
+        .filament_dialog_open = filament_dialog_open(),
+    };
+
+    begin_abort();
+
+    if (state_before != State::Aborting_Begin && server.print_state == State::Aborting_Begin) {
+        print_state.stop_retract_request = request;
+    }
+}
+
+void run_tools_retract_handover() {
+    if (!print_state.tools_retract_pending || print_state.tools_retract != PrintState::ToolsRetract::stop || server.print_state != State::Aborting_UnloadFilament) {
+        return;
+    }
+    print_state.tools_retract_pending = false;
+    AutoRestore running(print_state.tools_retract_running, true);
+
+    run_stop_retract();
+}
+#endif
+
 void print_exit(void) {
     switch (server.print_state) {
 
@@ -1796,6 +2089,9 @@ void print_pause(void) {
     case State::Printing:
     case State::Finishing_WaitIdle:
         server.print_state = State::Pausing_Begin;
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+        print_state.paused_without_fault = true;
+#endif
         break;
 
     default:
@@ -2055,6 +2351,9 @@ void media_print_loop() {
             set_warning(*prefetch_status_to_warning(status.status));
             schedule_media_retry();
             print_pause();
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+            print_state.paused_without_fault = false;
+#endif
             return;
         }
         }
@@ -2126,6 +2425,9 @@ void update_sfn() {
 
 void print_resume(void) {
     if (server.print_state == State::Paused) {
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+        print_state.paused_without_fault = false;
+#endif
         update_sfn();
 
 #if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
@@ -2213,6 +2515,9 @@ void powerpanic_finish_pause() {
     current_position = crash_s.start_current_position;
     planner.set_position_mm(current_position);
     server.print_state = State::Paused;
+    #if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+    print_state.paused_without_fault = false;
+    #endif
 }
 
     #if HAS_TOOLCHANGER()
@@ -3935,10 +4240,42 @@ static bool _process_server_valid_request(const Request &request) {
     bsod("Unknown request %d", std::to_underlying(request.type));
 }
 
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+namespace {
+    /// \returns the stop that \p flags request
+    buddy::stop_retract::Stop stop_in_flags(uint32_t flags) {
+        if (flags & (0x1 << std::to_underlying(RequestFlag::PrintAbort))) {
+            return buddy::stop_retract::Stop::plain;
+        }
+        if (flags & (0x1 << std::to_underlying(RequestFlag::PrintAbortRetractingTools))) {
+            return buddy::stop_retract::Stop::retracting;
+        }
+        return buddy::stop_retract::Stop::none;
+    }
+
+    /// \returns the request flag of \p stop
+    uint32_t flag_of_stop(buddy::stop_retract::Stop stop) {
+        switch (stop) {
+        case buddy::stop_retract::Stop::plain:
+            return 0x1 << std::to_underlying(RequestFlag::PrintAbort);
+        case buddy::stop_retract::Stop::retracting:
+            return 0x1 << std::to_underlying(RequestFlag::PrintAbortRetractingTools);
+        case buddy::stop_retract::Stop::none:
+            break;
+        }
+        return 0;
+    }
+} // namespace
+#endif
+
 void send_request_flag(const RequestFlag request) {
 
     // These requests shouldn't be called at once (in single step of marlin_server's cycle)
-    static constexpr uint32_t exclusive_print_request_mask = (0x1 << std::to_underlying(RequestFlag::PrintResume)) | (0x1 << std::to_underlying(RequestFlag::PrintPause)) | (0x1 << std::to_underlying(RequestFlag::PrintAbort));
+    static constexpr uint32_t exclusive_print_request_mask = (0x1 << std::to_underlying(RequestFlag::PrintResume)) | (0x1 << std::to_underlying(RequestFlag::PrintPause)) | (0x1 << std::to_underlying(RequestFlag::PrintAbort))
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+        | (0x1 << std::to_underlying(RequestFlag::PrintAbortRetractingTools))
+#endif
+        ;
     const uint32_t curr_request_flag = 0x1 << std::to_underlying(request);
 
     uint32_t flags = request_flags.load();
@@ -3951,6 +4288,12 @@ void send_request_flag(const RequestFlag request) {
             new_flags &= ~exclusive_print_request_mask;
         }
         new_flags |= curr_request_flag;
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+        // A plain stop wins over a retracting one, whichever came first
+        if (const auto incoming = stop_in_flags(curr_request_flag); incoming != buddy::stop_retract::Stop::none) {
+            new_flags = (new_flags & ~exclusive_print_request_mask) | flag_of_stop(buddy::stop_retract::combine_stops(stop_in_flags(flags), incoming));
+        }
+#endif
     } while (!request_flags.compare_exchange_strong(flags, new_flags));
 }
 
@@ -3969,6 +4312,11 @@ static void process_request_flags() {
         case RequestFlag::PrintAbort:
             print_abort();
             break;
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+        case RequestFlag::PrintAbortRetractingTools:
+            print_abort_retracting_tools();
+            break;
+#endif
         case RequestFlag::PrintPause:
             print_pause();
             break;

@@ -138,6 +138,11 @@ public:
     ///          Nothing qualifies with the toolchanger disabled, the Auto Retract switch off or in dry run.
     bool retract_parked_tools(ToolSet tools, const auto_retract_detail::RetractParkedToolsParams &params = {});
 
+    /// @returns the tools of \p tools whose own conditions let retract_parked_tool() retract them: enabled, dock calibrated,
+    /// with a filament that is neither flexible nor already fully retracted. The conditions that hold for every tool alike
+    /// (toolchanger, Auto Retract switch, dry run, a picked tool) are not checked.
+    ToolSet tools_needing_retract(ToolSet tools) const;
+
     /// Parks the picked tool and runs retract_parked_tool() on every tool that has a filament loaded
     /// (FilamentType::for_tool(); a record of a previously loaded filament does not count) and that it would retract.
     /// Those tools are heated together up front to the target maybe_retract_from_nozzle() would set.
