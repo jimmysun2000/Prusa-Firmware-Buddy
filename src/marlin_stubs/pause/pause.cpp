@@ -985,6 +985,15 @@ void Pause::load_wait_temp_process(Response response) {
 }
 
 void Pause::unload_wait_temp_process([[maybe_unused]] Response response) {
+#if PRINTER_IS_PRUSA_XL()
+    // Only a filament retracted out of the nozzle is unloaded without a hot nozzle. The ramming
+    // step skips the ramming for it and only pulls, so a target set for what follows is not waited for.
+    if (!needs_hot_nozzle(load_type, settings.physical_tool())) {
+        set(LoadState::ram_sequence);
+        return;
+    }
+#endif
+
     if (!ensureSafeTemperatureNotifyProgress()) {
         return;
     }
