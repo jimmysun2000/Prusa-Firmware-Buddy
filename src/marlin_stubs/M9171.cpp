@@ -21,9 +21,9 @@
  *   and retracts the other tools the print used. Skip on the print screen
  *   ends it early.
  *
- * Neither heats a nozzle while a fan, temperature or MCU check has failed or
- * a warning is shown; such a fault during the retract after a stop switches
- * every nozzle off and ends it.
+ * Neither heats a nozzle while a fan, temperature or MCU check has failed.
+ * The retract after a stop also does not while a warning is shown, and such
+ * a fault during it switches every nozzle off and ends it.
  *
  * Does nothing unless the firmware has handed such a retract over for the
  * current print and it is still pending. Sent by a host, by Prusa Connect or

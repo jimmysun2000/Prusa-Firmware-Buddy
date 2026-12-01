@@ -1152,8 +1152,8 @@ namespace {
         return failed;
     }
 
-    /// \returns whether a fault forbids heating nozzles to retract parked tools: a failed fan, temperature or MCU check,
-    /// or a warning shown. The checks latch, so a fault that is already there switches no nozzle off again.
+    /// \returns whether a fault forbids heating nozzles for the retract after a stop: a failed fan, temperature or MCU
+    /// check, or a warning shown. The checks latch, so a fault that is already there switches no nozzle off again.
     bool retract_blocked_by_fault() {
         return any_check_failed() || fsm_states[ClientFSM::Warning].has_value();
     }
@@ -1178,8 +1178,8 @@ namespace {
 
     /// Retracts the filament of every parked tool the print used and of the last parked tool, that one first while
     /// it is still hot. Each nozzle is switched off right after its retract. Does nothing while a tool is picked,
-    /// while a fault forbids it (retract_blocked_by_fault()), and nothing more once it ended with a tool left
-    /// unretracted (print_end_retract_ended_early).
+    /// while a fan, temperature or MCU check has failed (any_check_failed()), and nothing more once it ended with a
+    /// tool left unretracted (print_end_retract_ended_early).
     void retract_tools_used_by_print() {
         // The end G-code switches the motors off twice and the fallback follows. A retract that ended early, for example
         // because a nozzle was switched off, must not heat the tools again and home X and Y with the print on the bed.
@@ -1187,8 +1187,10 @@ namespace {
             return;
         }
 
-        // A latched fault would not switch the nozzles off again once they are heated
-        if (retract_blocked_by_fault()) {
+        // A latched check would not switch the nozzles off again once they are heated. A warning alone, such as a notice
+        // left on the screen of an unattended print, does not stop it.
+        if (any_check_failed()) {
+            log_warning(MarlinServer, "Print end: a check has failed, the used tools are not retracted");
             return;
         }
 
@@ -1271,11 +1273,14 @@ namespace {
     }
 
     /// For end G-code that did not switch the motors off: hands the retract of the used tools over to M9171, but only
-    /// if retract_tools_used_by_print() has something to do: not after it ended early in this print, not after a fault.
-    /// \returns whether it was handed over
+    /// if retract_tools_used_by_print() has something to do: not after it ended early in this print, not after a failed
+    /// check. \returns whether it was handed over
     bool hand_over_print_end_retract() {
+        if (any_check_failed()) {
+            log_warning(MarlinServer, "Print end: a check has failed, the used tools are not retracted");
+            return false;
+        }
         if (print_end_retract_ended_early
-            || retract_blocked_by_fault()
             || !std::holds_alternative<NoTool>(PhysicalToolIndex::currently_selected())
             || !prusa_toolchanger.is_toolchanger_enabled()
             || !config_store().auto_retract_enabled.get()
