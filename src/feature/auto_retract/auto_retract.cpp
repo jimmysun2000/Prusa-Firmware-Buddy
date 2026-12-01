@@ -37,6 +37,17 @@ using namespace auto_retract_detail;
 // We don't want that to happen, for cold unload, a proper ramming should be done
 static_assert(!AutoRetract::supports_cold_unload || STANDARD_RETRACT_LENGTH < AutoRetract::full_retract_distance);
 
+#if PRINTER_IS_PRUSA_XL()
+namespace {
+
+/// @returns whether a stop has dropped moves since @p throw_count_before was taken, even one already over
+bool stopped_since(uint32_t throw_count_before) {
+    return gcode_exceptions().is_unwinding() || gcode_exceptions().throw_count() != throw_count_before;
+}
+
+} // namespace
+#endif
+
 AutoRetract &buddy::auto_retract() {
     static AutoRetract instance;
     return instance;
@@ -118,6 +129,10 @@ void AutoRetract::maybe_retract_from_nozzle(const RetractFromNozzleParams &param
         return;
     }
 
+#if PRINTER_IS_PRUSA_XL()
+    const uint32_t throw_count_before = gcode_exceptions().throw_count();
+#endif
+
     PrintStatusMessageGuard psm_guard;
     psm_guard.update<PrintStatusMessage::Type::auto_retracting>({});
 
@@ -148,6 +163,7 @@ void AutoRetract::maybe_retract_from_nozzle(const RetractFromNozzleParams &param
     maybe_deretract_to_nozzle();
 
     const auto &sequence = standard_ramming_sequence(StandardRammingSequence::auto_retract, virtual_tool);
+    [[maybe_unused]] bool ramming_completed = false;
     {
         // No estall detection during the ramming; we may do so too fast sometimes
         // to the point where the motor skips, but we don't care, as it doesn't
@@ -171,8 +187,16 @@ void AutoRetract::maybe_retract_from_nozzle(const RetractFromNozzleParams &param
                 progress_data.progress_callback(progress_0_100);
             }
         });
-        sequence.execute();
+        ramming_completed = sequence.execute();
     }
+
+#if PRINTER_IS_PRUSA_XL()
+    // A stop drops the remaining moves, or all of them when it comes during the heat-up
+    if (!ramming_completed || stopped_since(throw_count_before)) {
+        set_retracted_distance(physical_tool, std::nullopt);
+        return;
+    }
+#endif
 
     debug_assert(!supports_cold_unload || sequence.retracted_distance() >= full_retract_distance);
     set_retracted_distance(physical_tool, sequence.retracted_distance());
@@ -389,6 +413,10 @@ void AutoRetract::ensure_retracted_no_ramming(float purge_length) {
         return; // should not do anything when already retracted more than standard distance
     }
 
+#if PRINTER_IS_PRUSA_XL()
+    const uint32_t throw_count_before = gcode_exceptions().throw_count();
+#endif
+
     planner.synchronize();
     const auto temp_before = thermalManager.degTargetHotend(physical_tool);
     const M109Flags flags_pre = {
@@ -410,7 +438,13 @@ void AutoRetract::ensure_retracted_no_ramming(float purge_length) {
         const float retract_amount = full_retract_distance - retracted_distance;
         mapi::extruder_move(-retract_amount, buddy::standard_feedrates::extruder(buddy::standard_feedrates::Extruder::retract, filament));
         planner.synchronize();
-        set_retracted_distance(physical_tool, full_retract_distance);
+#if PRINTER_IS_PRUSA_XL()
+        // A stop drops the pull, or all of it when it comes during the heat-up
+        const bool completed = !stopped_since(throw_count_before);
+#else
+        constexpr bool completed = true;
+#endif
+        set_retracted_distance(physical_tool, completed ? std::optional<float>(full_retract_distance) : std::nullopt);
     }
 
     // Reach back to original temp
