@@ -1092,10 +1092,17 @@ namespace {
         return tools;
     }
 
+    /// Whether the retract of the used tools ended with a tool left unretracted in this attempt of the print's end.
+    /// Reset when a print starts and when a paused print is resumed.
+    bool print_end_retract_ended_early = false;
+
     /// Retracts the filament of every parked tool the print used and of the last parked tool, that one first while
-    /// it is still hot. Each nozzle is switched off right after its retract. Does nothing while a tool is picked.
+    /// it is still hot. Each nozzle is switched off right after its retract. Does nothing while a tool is picked,
+    /// and nothing more once it ended with a tool left unretracted (print_end_retract_ended_early).
     void retract_tools_used_by_print() {
-        if (!std::holds_alternative<NoTool>(PhysicalToolIndex::currently_selected())) {
+        // The end G-code switches the motors off twice and the fallback follows. A retract that ended early, for example
+        // because a nozzle was switched off, must not heat the tools again and home X and Y with the print on the bed.
+        if (!std::holds_alternative<NoTool>(PhysicalToolIndex::currently_selected()) || print_end_retract_ended_early) {
             return;
         }
 
@@ -1105,12 +1112,14 @@ namespace {
             tools.set(last_parked_tool->to_raw());
         }
 
-        buddy::auto_retract().retract_parked_tools(tools,
-            {
-                .first = last_parked_tool,
-                .switch_off_retracted = true,
-                .show_wait_dialog = false,
-            });
+        if (!buddy::auto_retract().retract_parked_tools(tools,
+                {
+                    .first = last_parked_tool,
+                    .switch_off_retracted = true,
+                    .show_wait_dialog = false,
+                })) {
+            print_end_retract_ended_early = true;
+        }
     }
 
 } // namespace
@@ -2118,6 +2127,11 @@ void print_resume(void) {
     if (server.print_state == State::Paused) {
         update_sfn();
 
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+        // The owner dealt with what paused the print, so the replayed end may retract the used tools again
+        print_end_retract_ended_early = false;
+#endif
+
         if (server.print_is_serial) {
             server.print_state = State::Resuming_Begin;
         } else {
@@ -2569,6 +2583,9 @@ static void _server_print_loop(void) {
 #if HAS_TOOLCHANGER()
     #if PRINTER_IS_PRUSA_XL()
         prusa_toolchanger.reset_last_parked_tool();
+        #if HAS_AUTO_RETRACT()
+        print_end_retract_ended_early = false;
+        #endif
     #endif
 
         // Singletool printers have no docks, so the dock positions are never
