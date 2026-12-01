@@ -778,6 +778,11 @@ static bool is_cycle_running = false;
 
 static void _server_print_loop(void);
 static void _server_update_vars();
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+namespace {
+    void update_stop_may_retract_tools();
+}
+#endif
 static bool _process_server_request(const Request &);
 static void _server_set_var(const Request &);
 static void process_request_flags();
@@ -1072,6 +1077,10 @@ static void cycle() {
         _server_print_loop();
     }
 
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+    update_stop_may_retract_tools();
+#endif
+
     // Clear temporary print status messages that have timed out -
     // but only if the printer isn't paused.
     // [BFW-6485] People like to use M117 (show message) before M601
@@ -1358,6 +1367,31 @@ namespace {
             log_warning(MarlinServer, "M9171 did not run, the retract of the parked tools is withdrawn");
         }
         return true;
+    }
+
+    /// Whether a stop that asks for it would retract every used tool if it took effect now
+    std::atomic<bool> stop_may_retract_tools = false;
+
+    /// When stop_may_retract_tools was last updated [ms]
+    uint32_t stop_may_retract_tools_update_ms = 0;
+
+    /// Updates stop_may_retract_tools once a second. At the stop the bed is only lowered further, so the clearance is
+    /// at least what it is now.
+    void update_stop_may_retract_tools() {
+        const uint32_t now_ms = ticks_ms();
+        if (ticks_diff(now_ms, stop_may_retract_tools_update_ms) < 1000) {
+            return;
+        }
+        stop_may_retract_tools_update_ms = now_ms;
+
+        const auto entry = stop_retract_entry();
+        if (entry == buddy::stop_retract::Entry::other) {
+            stop_may_retract_tools = false;
+            return;
+        }
+        const auto other_tools = other_used_tools_needing_retract();
+        const float target_z = buddy::stop_retract::target_z(current_position.z, planner.max_printed_z, Z_MAX_POS);
+        stop_may_retract_tools = buddy::stop_retract::may_retract_tools(stop_retract_conditions(entry, crash_s.did_trigger(), target_z, other_tools));
     }
 
 } // namespace
@@ -2060,6 +2094,10 @@ void print_abort_retracting_tools() {
     if (state_before != State::Aborting_Begin && server.print_state == State::Aborting_Begin) {
         print_state.stop_retract_request = request;
     }
+}
+
+bool print_abort_may_retract_tools() {
+    return stop_may_retract_tools;
 }
 
 void run_tools_retract_handover() {

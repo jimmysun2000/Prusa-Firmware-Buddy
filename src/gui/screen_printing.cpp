@@ -64,6 +64,10 @@
     #include <feature/chamber/bed_cooldown.hpp>
 #endif
 
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+    #include <marlin_server.hpp>
+#endif
+
 using namespace marlin_server;
 
 printing_state_t screen_printing_data_t::GetState() const {
@@ -199,9 +203,19 @@ void screen_printing_data_t::stopAction() {
     default: {
         if (MsgBoxWarning(_("Are you sure to stop this printing?"), Responses_YesNo, 1)
             == Response::Yes) {
+            stop_retracts_tools = false;
+#if HAS_AUTO_RETRACT() && HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+            // Asked only when the stop would run it; any answer but Yes stops as without it
+            stop_retracts_tools = marlin_server::print_abort_may_retract_tools()
+                && MsgBoxWarning(_("Retract all used tools now (the head will home over the print)?"), Responses_YesNo, 1) == Response::Yes;
+#endif
             stop_pressed = true;
             waiting_for_abort = true;
-            marlin_client::print_abort();
+            if (stop_retracts_tools) {
+                marlin_client::print_abort_retracting_tools();
+            } else {
+                marlin_client::print_abort();
+            }
             change_print_state();
         } else {
             return;
@@ -272,6 +286,7 @@ screen_printing_data_t::screen_printing_data_t()
     , message_timer(0)
     , stop_pressed(false)
     , waiting_for_abort(false)
+    , stop_retracts_tools(false)
     , state__readonly__use_change_print_state(printing_state_t::INITIAL)
 #if HAS_MINI_DISPLAY()
     , time_end_format(PT_t::init)
@@ -370,7 +385,11 @@ void screen_printing_data_t::windowEvent(window_t *sender, GUI_event_t event, vo
             && waiting_for_abort
             && marlin_vars().gcode_command.get() != Cmd::G29
             && (p_state == printing_state_t::ABORTING || p_state == printing_state_t::PAUSED)) {
-            marlin_client::print_abort();
+            if (stop_retracts_tools) {
+                marlin_client::print_abort_retracting_tools();
+            } else {
+                marlin_client::print_abort();
+            }
             waiting_for_abort = false;
             break;
         }

@@ -94,6 +94,7 @@ class screen_printing_data_t : public ScreenPrintingModel {
     uint32_t message_timer;
     bool stop_pressed;
     bool waiting_for_abort; /// flag specific for stop pressed when MBL is performed
+    bool stop_retracts_tools; ///< The stop asks for the retract of every used tool
     printing_state_t state__readonly__use_change_print_state;
 
     float last_e_axis_position;

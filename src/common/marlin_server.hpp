@@ -130,6 +130,10 @@ void print_abort();
 /// comes first, as long as the retract has not started (see buddy::stop_retract::combine_stops()). Marlin thread only.
 void print_abort_retracting_tools();
 
+/// \returns whether print_abort_retracting_tools() would retract every used tool if the stop took effect now, as far
+/// as it can be told before the stop; updated once a second. The print screen asks the owner only then. Any thread.
+bool print_abort_may_retract_tools();
+
 /// Runs, once, the retract after a stop that print_abort_retracting_tools() asked for and the rule approved, which the
 /// stopping print handed over. The print waits for it before it switches the motors off. Does nothing without such a
 /// pending hand-over, so M9171 typed by a host or found in a file does nothing. For M9171 only. Marlin thread only.
