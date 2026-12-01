@@ -316,7 +316,7 @@ void AutoRetract::retract_all_parked_tools() {
     }
     #endif
 
-    std::bitset<PhysicalToolIndex::count> pending;
+    ToolSet pending;
     for (auto tool : PhysicalToolIndex::all()) {
         pending.set(tool.to_raw(), FilamentType::for_tool(tool.currently_selected_virtual_tool()) && parked_tool_needs_retract(tool));
     }
@@ -324,6 +324,38 @@ void AutoRetract::retract_all_parked_tools() {
         return;
     }
 
+    retract_parked_tools(pending);
+}
+
+bool AutoRetract::retract_parked_tools(ToolSet tools, const RetractParkedToolsParams &params) {
+    if (!prusa_toolchanger.is_toolchanger_enabled() || DEBUGGING(DRYRUN)) {
+        return true;
+    }
+
+    #if HAS_SWITCHABLE_AUTO_RETRACT()
+    if (!config_store().auto_retract_enabled.get()) {
+        return true;
+    }
+    #endif
+
+    ToolSet qualifying;
+    for (auto tool : PhysicalToolIndex::all()) {
+        qualifying.set(tool.to_raw(), tools.test(tool.to_raw()) && parked_tool_needs_retract(tool));
+    }
+
+    if (qualifying.any() && !planner.draining() && !gcode_exceptions().is_unwinding()) {
+        retract_qualifying_parked_tools(qualifying, params);
+    }
+
+    for (auto tool : PhysicalToolIndex::all()) {
+        if (qualifying.test(tool.to_raw()) && !is_fully_retracted(tool)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void AutoRetract::retract_qualifying_parked_tools(ToolSet pending, const RetractParkedToolsParams &params) {
     safety_timer().reset_restore_nonblocking();
 
     StrongIndexArray<Hotend::TargetTemperature, PhysicalToolIndex::count, PhysicalToolIndex, PhysicalToolIndex::to_raw_static> original_targets {};
@@ -353,7 +385,29 @@ void AutoRetract::retract_all_parked_tools() {
         }
     }
 
-    marlin_server::FSM_Holder fsm { PhaseWait::print_status_message };
+    std::optional<PhysicalToolIndex> tool_in_work;
+    bool stopping = false;
+    const auto poll_stop_request = [&] {
+        if (stopping || !params.stop_requested || !params.stop_requested()) {
+            return;
+        }
+        stopping = true;
+        for (auto tool : PhysicalToolIndex::all()) {
+            if (pending.test(tool.to_raw()) && tool_in_work != tool) {
+                Hotend::for_tool(tool).set_nozzle_target_temp(0);
+                pending.reset(tool.to_raw());
+            }
+        }
+    };
+    // Also polled during the waits and moves inside each tool's retract
+    Subscriber idle_poller(marlin_server::idle_publisher, [&poll_stop_request] {
+        poll_stop_request();
+    });
+
+    std::optional<marlin_server::FSM_Holder> wait_dialog;
+    if (params.show_wait_dialog) {
+        wait_dialog.emplace(PhaseWait::print_status_message);
+    }
 
     if (!mapi::park(mapi::ParkingPosition { .z = mapi::ParkingPosition::AtLeast { .above_print = TOOLCHANGE_ZRAISE } })) {
         return;
@@ -364,19 +418,34 @@ void AutoRetract::retract_all_parked_tools() {
         return;
     }
 
-    for (auto tool : PhysicalToolIndex::all()) {
-        if (!pending.test(tool.to_raw())) {
-            continue;
-        }
-        if (planner.draining() || gcode_exceptions().is_unwinding()) {
-            return;
+    /// @returns whether to go on with the next tool
+    const auto retract_tool = [&](PhysicalToolIndex tool) -> bool {
+        poll_stop_request();
+        if (stopping || planner.draining() || gcode_exceptions().is_unwinding()) {
+            return false;
         }
 
+        tool_in_work = tool;
         retract_parked_tool(tool);
-        restore_target(tool);
+        tool_in_work = std::nullopt;
+
+        if (params.switch_off_retracted && is_fully_retracted(tool)) {
+            Hotend::for_tool(tool).set_nozzle_target_temp(0);
+            pending.reset(tool.to_raw());
+        } else {
+            restore_target(tool);
+        }
 
         // A failed pick leaves the tool unretracted, a failed park leaves it picked
-        if (!is_fully_retracted(tool) || !std::holds_alternative<NoTool>(PhysicalToolIndex::currently_selected())) {
+        return is_fully_retracted(tool) && std::holds_alternative<NoTool>(PhysicalToolIndex::currently_selected());
+    };
+
+    if (params.first.has_value() && pending.test(params.first->to_raw()) && !retract_tool(*params.first)) {
+        return;
+    }
+
+    for (auto tool : PhysicalToolIndex::all()) {
+        if (pending.test(tool.to_raw()) && !retract_tool(tool)) {
             return;
         }
     }

@@ -24,6 +24,24 @@ namespace auto_retract_detail {
         bool park_over_wastebin = true;
 #endif
     };
+
+#if HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+    struct RetractParkedToolsParams {
+        /// Retracted before the other tools, if it is one of those that get retracted; the others go by number
+        std::optional<PhysicalToolIndex> first = std::nullopt;
+
+        /// Whether a tool's nozzle target goes to 0 right after its retract completed, instead of back to its value from before
+        bool switch_off_retracted = false;
+
+        /// Whether to show the wait dialog; during a print the print screen shows the progress without it
+        bool show_wait_dialog = true;
+
+        /// Optional. Called on the marlin thread before each tool and on every idle cycle while the tools are retracted,
+        /// so also during the heat-up waits. Once it returns true, no further tool is picked, the nozzle targets of the
+        /// tools still waiting go to 0 at once, the tool in work finishes its retract and is parked, and the retract returns.
+        stdext::inplace_function<bool()> stop_requested = nullptr;
+    };
+#endif
 } // namespace auto_retract_detail
 
 /// Class for managing automatic retraction after print or load, so that the printer keeps the nozzle empty for MBL and non-printing to prevent oozing.
@@ -88,12 +106,27 @@ public:
     void set_retracted_distance(PhysicalToolIndex tool, std::optional<float> distance);
 
 #if HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
+    /// A set of physical tools, indexed by PhysicalToolIndex::to_raw()
+    using ToolSet = std::bitset<PhysicalToolIndex::count>;
+
     /// Picks the parked \param tool, runs maybe_retract_from_nozzle() in front of its dock and parks the tool again.
     /// Does nothing if a tool is picked, the toolchanger is disabled, the Auto Retract switch is off, in dry run,
     /// while the planner is draining, or if the tool is disabled, its dock is not calibrated, or its filament
     /// (FilamentType::for_tool_heuristic()) is none, flexible or already fully retracted.
     /// The tool's nozzle target temperature is restored on every exit path.
     void retract_parked_tool(PhysicalToolIndex tool);
+
+    /// Runs retract_parked_tool() on each tool of \p tools that it would retract, after parking the picked tool.
+    /// Those tools are heated together up front to the target maybe_retract_from_nozzle() would set.
+    /// Each tool's nozzle target goes back to its value from before the call right after its retract (or to 0, see
+    /// RetractParkedToolsParams::switch_off_retracted), and on every exit path; on a stop request the targets of the
+    /// tools still waiting go to 0.
+    /// Stops at the first tool that is left unretracted or picked, when the planner drains, or on a stop request.
+    /// Does nothing (no heating, no motion) with the toolchanger disabled or the Auto Retract switch off, in dry run,
+    /// while the planner drains, or if no tool qualifies. Unlike retract_all_parked_tools(), it also runs during a print.
+    /// @returns false if a tool of \p tools that retract_parked_tool() would retract is left unretracted.
+    ///          Nothing qualifies with the toolchanger disabled, the Auto Retract switch off or in dry run.
+    bool retract_parked_tools(ToolSet tools, const auto_retract_detail::RetractParkedToolsParams &params = {});
 
     /// Parks the picked tool and runs retract_parked_tool() on every tool that has a filament loaded
     /// (FilamentType::for_tool(); a record of a previously loaded filament does not count) and that it would retract.
@@ -111,6 +144,9 @@ private:
 #if HAS_TOOLCHANGER() && PRINTER_IS_PRUSA_XL()
     /// @returns whether the tool-specific conditions of retract_parked_tool() allow retracting \param tool
     bool parked_tool_needs_retract(PhysicalToolIndex tool) const;
+
+    /// retract_parked_tools() once its conditions hold and \p pending holds only the tools that qualify
+    void retract_qualifying_parked_tools(ToolSet pending, const auto_retract_detail::RetractParkedToolsParams &params);
 #endif
 
     /// Shadows the config_store variable to reduce mutex locking
