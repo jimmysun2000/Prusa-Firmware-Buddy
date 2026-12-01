@@ -180,13 +180,24 @@ void AutoRetract::maybe_retract_from_nozzle(const RetractFromNozzleParams &param
     // restore actual target temperature after autorectract
     const auto original_temp = hotend.nozzle_target_temp();
 
+#if PRINTER_IS_PRUSA_XL()
+    const bool sets_target = !params.keep_nozzle_target;
+#else
+    constexpr bool sets_target = true;
+#endif
+
     // heat up the nozzle (especially important for INDX where nozzle can cool down before autoretract is finished)
-    hotend.set_nozzle_target_temp(std::max(original_temp, filament_parameters.nozzle_temperature));
+    if (sets_target) {
+        hotend.set_nozzle_target_temp(std::max(original_temp, filament_parameters.nozzle_temperature));
+    }
 #if PRINTER_IS_PRUSA_XL()
     // Read back, the hotend limits the target
     const auto retract_temp = hotend.nozzle_target_temp();
 #endif
     ScopeGuard temp_restorer([&]() {
+        if (!sets_target) {
+            return;
+        }
 #if PRINTER_IS_PRUSA_XL()
         // A target someone else set meanwhile, such as a nozzle switched off, is obeyed
         if (hotend.nozzle_target_temp() != retract_temp) {
@@ -300,7 +311,7 @@ bool AutoRetract::parked_tool_needs_retract(PhysicalToolIndex tool) const {
     return filament && !filament.parameters().is_flexible && !is_fully_retracted(tool);
 }
 
-void AutoRetract::retract_parked_tool(PhysicalToolIndex tool) {
+void AutoRetract::retract_parked_tool(PhysicalToolIndex tool, const RetractFromNozzleParams &params) {
     if (!prusa_toolchanger.is_toolchanger_enabled()
         || !std::holds_alternative<NoTool>(PhysicalToolIndex::currently_selected())
         || prusa_toolchanger.detect_tool_nr() != PrusaToolChanger::MARLIN_NO_TOOL_PICKED
@@ -334,7 +345,7 @@ void AutoRetract::retract_parked_tool(PhysicalToolIndex tool) {
     const xy_pos_t purge_position = prusa_toolchanger.tool_purge_position(tool);
     PrusaToolChanger::move(purge_position.x, purge_position.y, feedrate_mm_s);
 
-    maybe_retract_from_nozzle();
+    maybe_retract_from_nozzle(params);
 
     if (!tool_change(NoTool {}, tool_return_t::no_return, tool_change_lift_t::no_lift, false)) {
         log_warning(MarlinServer, "Auto retract: failed to park tool %u", tool.to_raw());
@@ -406,31 +417,27 @@ void AutoRetract::retract_qualifying_parked_tools(ToolSet pending, const Retract
         }
     }
 
-    /// Targets as this function set them; any other value was set by someone else and is obeyed
+    // Only this function writes these targets, the retract of each tool leaves its target alone.
+    // A target that is not the one set here was set by someone else and stays.
     TargetTemperatures loop_targets {};
-    /// Tool in work whose target someone else changed; its own retract puts the loop's target back
-    ToolSet overridden;
-    TargetTemperatures overriding_targets {};
 
-    const auto restore_target = [&](PhysicalToolIndex tool) {
+    /// Takes \p tool out of the loop, back to its target from before, or to 0 with \p switch_off, unless someone else set another
+    const auto finish_tool = [&](PhysicalToolIndex tool, bool switch_off) {
         Hotend &hotend = Hotend::for_tool(tool);
-        if (overridden.test(tool.to_raw())) {
-            hotend.set_nozzle_target_temp(overriding_targets[tool]);
-        } else if (hotend.nozzle_target_temp() == loop_targets[tool]) {
-            hotend.set_nozzle_target_temp(original_targets[tool]);
+        if (hotend.nozzle_target_temp() == loop_targets[tool]) {
+            hotend.set_nozzle_target_temp(switch_off ? 0 : original_targets[tool]);
         }
-        overridden.reset(tool.to_raw());
         pending.reset(tool.to_raw());
     };
     ScopeGuard target_temp_restorer = [&] {
         for (auto tool : PhysicalToolIndex::all()) {
             if (pending.test(tool.to_raw())) {
-                restore_target(tool);
+                finish_tool(tool, false);
             }
         }
     };
 
-    // The same target the retract of each tool sets, so the later tools are already hot when their turn comes
+    // The target the retract of each tool would set by itself, so the later tools are already hot when their turn comes
     for (auto tool : PhysicalToolIndex::all()) {
         if (pending.test(tool.to_raw())) {
             const auto nozzle_temperature = FilamentType::for_tool_heuristic(tool.currently_selected_virtual_tool()).parameters().nozzle_temperature;
@@ -446,34 +453,21 @@ void AutoRetract::retract_qualifying_parked_tools(ToolSet pending, const Retract
     // no further tool is picked and nothing is heated again
     bool targets_overridden = false;
     const auto check_targets = [&] {
+        if (targets_overridden) {
+            return;
+        }
         for (auto tool : PhysicalToolIndex::all()) {
-            if (!pending.test(tool.to_raw())) {
-                continue;
-            }
-            Hotend &hotend = Hotend::for_tool(tool);
-            const auto target = hotend.nozzle_target_temp();
-            if (overridden.test(tool.to_raw())) {
-                if (target == loop_targets[tool]) {
-                    hotend.set_nozzle_target_temp(overriding_targets[tool]);
-                } else {
-                    overriding_targets[tool] = target;
-                }
-            } else if (target != loop_targets[tool]) {
+            if (pending.test(tool.to_raw()) && Hotend::for_tool(tool).nozzle_target_temp() != loop_targets[tool]) {
                 targets_overridden = true;
-                if (tool_in_work == tool) {
-                    overridden.set(tool.to_raw());
-                    overriding_targets[tool] = target;
-                } else {
-                    pending.reset(tool.to_raw());
-                }
             }
         }
         if (!targets_overridden) {
             return;
         }
+        // The tool in work keeps its target until its turn ends
         for (auto tool : PhysicalToolIndex::all()) {
             if (pending.test(tool.to_raw()) && tool_in_work != tool) {
-                restore_target(tool);
+                finish_tool(tool, false);
             }
         }
     };
@@ -519,20 +513,14 @@ void AutoRetract::retract_qualifying_parked_tools(ToolSet pending, const Retract
             return false;
         }
 
+        // A nozzle switched off during the turn ends its heat-up wait at once and is too cold to ram;
+        // the tool is then parked with its record unchanged
         tool_in_work = tool;
-        retract_parked_tool(tool);
+        retract_parked_tool(tool, { .keep_nozzle_target = true });
         check_targets();
         tool_in_work = std::nullopt;
 
-        if (overridden.test(tool.to_raw())) {
-            restore_target(tool);
-        } else if (targets_overridden || (params.switch_off_retracted && is_fully_retracted(tool))) {
-            // The tool's own retract puts its target back at the end, which can hide that its nozzle was switched off too
-            Hotend::for_tool(tool).set_nozzle_target_temp(0);
-            pending.reset(tool.to_raw());
-        } else {
-            restore_target(tool);
-        }
+        finish_tool(tool, params.switch_off_retracted && is_fully_retracted(tool));
 
         // A failed pick leaves the tool unretracted, a failed park leaves it picked
         return is_fully_retracted(tool) && std::holds_alternative<NoTool>(PhysicalToolIndex::currently_selected());
