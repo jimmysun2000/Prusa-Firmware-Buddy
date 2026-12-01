@@ -1176,11 +1176,17 @@ namespace {
 
     /// Retracts the filament of every parked tool the print used and of the last parked tool, that one first while
     /// it is still hot. Each nozzle is switched off right after its retract. Does nothing while a tool is picked,
-    /// and nothing more once it ended with a tool left unretracted (print_end_retract_ended_early).
+    /// while a fault forbids it (retract_blocked_by_fault()), and nothing more once it ended with a tool left
+    /// unretracted (print_end_retract_ended_early).
     void retract_tools_used_by_print() {
         // The end G-code switches the motors off twice and the fallback follows. A retract that ended early, for example
         // because a nozzle was switched off, must not heat the tools again and home X and Y with the print on the bed.
         if (!std::holds_alternative<NoTool>(PhysicalToolIndex::currently_selected()) || print_end_retract_ended_early) {
+            return;
+        }
+
+        // A latched fault would not switch the nozzles off again once they are heated
+        if (retract_blocked_by_fault()) {
             return;
         }
 
